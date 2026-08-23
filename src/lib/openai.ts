@@ -123,7 +123,7 @@ interface ChatParamsNoStream extends ChatParams { stream?: false; }
 
 // ─── Groq chat completions ────────────────────────────────────────────────────
 // We always use llama-3.3-70b-versatile regardless of `model` param in callers
-const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
 
 async function createCompletion(params: ChatParamsStream): Promise<AsyncIterable<StreamChunk>>;
 async function createCompletion(params: ChatParamsNoStream): Promise<CompletionResult>;

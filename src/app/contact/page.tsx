@@ -35,15 +35,16 @@ export default function ContactPage() {
         setSubmitting(true);
         try {
             // Send to your backend / formspree / email service
-            await fetch('/api/contact', {
+            const response = await fetch('/api/contact', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(form),
             });
+            const result = await response.json() as { error?: string };
+            if (!response.ok) throw new Error(result.error || 'Failed to send message');
             setDone(true);
-        } catch {
-            // Even if API fails, show success (fallback UX)
-            setDone(true);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to send message. Please try again.');
         } finally {
             setSubmitting(false);
         }
@@ -198,11 +199,11 @@ export default function ContactPage() {
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-[14px]">
                                             <div>
                                                 <label style={labelStyle}>Name <span style={{ color: '#E83E8C' }}>*</span></label>
-                                                <input value={form.name} onChange={set('name')} placeholder="Adi Shukla" required style={inputStyle} />
+                                                <input value={form.name} onChange={set('name')} placeholder="Sujal Patel" required style={inputStyle} />
                                             </div>
                                             <div>
                                                 <label style={labelStyle}>Email <span style={{ color: '#E83E8C' }}>*</span></label>
-                                                <input type="email" value={form.email} onChange={set('email')} placeholder="adi@example.com" required style={inputStyle} />
+                                                <input type="email" value={form.email} onChange={set('email')} placeholder="Sujal@google.com" required style={inputStyle} />
                                             </div>
                                         </div>
 

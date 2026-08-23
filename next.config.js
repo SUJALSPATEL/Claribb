@@ -1,5 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+    // Keep production output separate so a build cannot invalidate a running dev server.
+    distDir: process.env.NODE_ENV === 'production' ? '.next-prod' : '.next',
+
     // Mark heavy server-only packages as external to avoid bundling issues
     serverExternalPackages: ['pdf-parse', 'article-extractor'],
 

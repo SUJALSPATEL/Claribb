@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Groq from 'groq-sdk';
-
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+import { openai } from '@/lib/openai';
 
 export async function POST(req: NextRequest) {
     try {
@@ -10,7 +8,7 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Message required' }, { status: 400 });
         }
 
-        const completion = await groq.chat.completions.create({
+        const completion = await openai.chat.completions.create({
             model: 'llama-3.3-70b-versatile',
             messages: [
                 {
@@ -33,6 +31,7 @@ CRITICAL LANGUAGE RULE: Detect and perfectly mirror the user's language style:
         return NextResponse.json({ response });
     } catch (err) {
         console.error('chat-demo error:', err);
-        return NextResponse.json({ error: 'Failed to get response' }, { status: 500 });
+        const message = err instanceof Error ? err.message : 'Failed to get response';
+        return NextResponse.json({ error: message }, { status: 500 });
     }
 }

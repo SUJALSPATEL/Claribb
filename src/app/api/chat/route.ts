@@ -128,7 +128,10 @@ export async function POST(req: NextRequest) {
                     }
                 } catch (err) {
                     console.error('Stream error:', err);
-                    enqueue({ type: 'error', message: 'An error occurred' });
+                    enqueue({
+                        type: 'error',
+                        message: err instanceof Error ? err.message : 'An error occurred while generating a response',
+                    });
                     controller.close();
                 }
             },

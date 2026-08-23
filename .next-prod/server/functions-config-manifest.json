@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "functions": {
+    "/api/chat": {
+      "maxDuration": 60
+    },
+    "/api/digest": {},
+    "/api/evolution": {
+      "maxDuration": 30
+    },
+    "/api/graph/node": {
+      "maxDuration": 20
+    },
+    "/api/memory": {
+      "maxDuration": 30
+    },
+    "/api/payments/verify": {},
+    "/api/payments/create-order": {},
+    "/api/predict": {
+      "maxDuration": 30
+    },
+    "/api/serendipity": {
+      "maxDuration": 30
+    },
+    "/api/servers/[serverId]/chat": {},
+    "/api/servers/[serverId]/messages": {},
+    "/api/seed": {
+      "maxDuration": 60
+    },
+    "/api/sessions": {},
+    "/api/steelman": {
+      "maxDuration": 30
+    }
+  }
+}

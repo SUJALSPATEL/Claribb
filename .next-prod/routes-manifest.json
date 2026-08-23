@@ -1,0 +1,156 @@
+{
+  "version": 3,
+  "pages404": true,
+  "caseSensitive": false,
+  "basePath": "",
+  "redirects": [
+    {
+      "source": "/:path+/",
+      "destination": "/:path+",
+      "internal": true,
+      "statusCode": 308,
+      "regex": "^(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))/$"
+    }
+  ],
+  "headers": [],
+  "dynamicRoutes": [
+    {
+      "page": "/api/servers/[serverId]/chat",
+      "regex": "^/api/servers/([^/]+?)/chat(?:/)?$",
+      "routeKeys": {
+        "nxtPserverId": "nxtPserverId"
+      },
+      "namedRegex": "^/api/servers/(?<nxtPserverId>[^/]+?)/chat(?:/)?$"
+    },
+    {
+      "page": "/api/servers/[serverId]/messages",
+      "regex": "^/api/servers/([^/]+?)/messages(?:/)?$",
+      "routeKeys": {
+        "nxtPserverId": "nxtPserverId"
+      },
+      "namedRegex": "^/api/servers/(?<nxtPserverId>[^/]+?)/messages(?:/)?$"
+    },
+    {
+      "page": "/dashboard/collab/[id]",
+      "regex": "^/dashboard/collab/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/dashboard/collab/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/dashboard/graph/[projectId]",
+      "regex": "^/dashboard/graph/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPprojectId": "nxtPprojectId"
+      },
+      "namedRegex": "^/dashboard/graph/(?<nxtPprojectId>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/dashboard/workspace/[projectId]",
+      "regex": "^/dashboard/workspace/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPprojectId": "nxtPprojectId"
+      },
+      "namedRegex": "^/dashboard/workspace/(?<nxtPprojectId>[^/]+?)(?:/)?$"
+    }
+  ],
+  "staticRoutes": [
+    {
+      "page": "/",
+      "regex": "^/(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/(?:/)?$"
+    },
+    {
+      "page": "/_not-found",
+      "regex": "^/_not\\-found(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/_not\\-found(?:/)?$"
+    },
+    {
+      "page": "/auth",
+      "regex": "^/auth(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/auth(?:/)?$"
+    },
+    {
+      "page": "/auth/callback",
+      "regex": "^/auth/callback(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/auth/callback(?:/)?$"
+    },
+    {
+      "page": "/contact",
+      "regex": "^/contact(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/contact(?:/)?$"
+    },
+    {
+      "page": "/dashboard",
+      "regex": "^/dashboard(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/dashboard(?:/)?$"
+    },
+    {
+      "page": "/dashboard/collab",
+      "regex": "^/dashboard/collab(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/dashboard/collab(?:/)?$"
+    },
+    {
+      "page": "/dashboard/discover",
+      "regex": "^/dashboard/discover(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/dashboard/discover(?:/)?$"
+    },
+    {
+      "page": "/dashboard/graph",
+      "regex": "^/dashboard/graph(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/dashboard/graph(?:/)?$"
+    },
+    {
+      "page": "/dashboard/groups",
+      "regex": "^/dashboard/groups(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/dashboard/groups(?:/)?$"
+    },
+    {
+      "page": "/dashboard/projects",
+      "regex": "^/dashboard/projects(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/dashboard/projects(?:/)?$"
+    },
+    {
+      "page": "/dashboard/settings",
+      "regex": "^/dashboard/settings(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/dashboard/settings(?:/)?$"
+    },
+    {
+      "page": "/pricing",
+      "regex": "^/pricing(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/pricing(?:/)?$"
+    }
+  ],
+  "dataRoutes": [],
+  "rsc": {
+    "header": "RSC",
+    "varyHeader": "RSC, Next-Router-State-Tree, Next-Router-Prefetch, Next-Router-Segment-Prefetch",
+    "prefetchHeader": "Next-Router-Prefetch",
+    "didPostponeHeader": "x-nextjs-postponed",
+    "contentTypeHeader": "text/x-component",
+    "suffix": ".rsc",
+    "prefetchSuffix": ".prefetch.rsc",
+    "prefetchSegmentHeader": "Next-Router-Segment-Prefetch",
+    "prefetchSegmentSuffix": ".segment.rsc",
+    "prefetchSegmentDirSuffix": ".segments"
+  },
+  "rewriteHeaders": {
+    "pathHeader": "x-nextjs-rewritten-path",
+    "queryHeader": "x-nextjs-rewritten-query"
+  },
+  "rewrites": []
+}

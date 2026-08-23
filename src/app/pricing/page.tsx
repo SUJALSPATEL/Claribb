@@ -470,7 +470,7 @@ export default function PricingPage() {
                 </div>
 
                 {/* Compare section */}
-                <div style={{ maxWidth: 900, margin: '80px auto', padding: '0 24px' }}>
+                <div style={{ maxWidth: 1100, margin: '80px auto', padding: '0 24px' }}>
                     <div style={{ textAlign: 'center', marginBottom: 48 }}>
                         <h2 style={{ fontSize: 'clamp(28px, 4vw, 40px)', fontWeight: 800, color: '#fff', letterSpacing: '-0.03em', margin: '0 0 12px' }}>
                             Every plan runs all 5 agents
@@ -479,7 +479,7 @@ export default function PricingPage() {
                             Recall · Explorer · Critique · Connector · Conflict Detector
                         </p>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 16, overflowX: 'auto' }}>
                         {[
                             { name: 'Recall Agent', desc: 'Semantic memory search across all your sessions', color: '#6366f1' },
                             { name: 'Explorer Agent', desc: 'Live web research when memory has gaps', color: '#06b6d4' },

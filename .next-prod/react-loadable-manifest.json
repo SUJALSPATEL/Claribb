@@ -1,0 +1,24 @@
+{
+  "..\\node_modules\\next\\dist\\client\\index.js -> ../pages/_app": {
+    "id": 472,
+    "files": [
+      "static/chunks/472.a3826d29d6854395.js"
+    ]
+  },
+  "..\\node_modules\\next\\dist\\client\\index.js -> ../pages/_error": {
+    "id": 9341,
+    "files": [
+      "static/chunks/9341.3de5922501c09e3c.js"
+    ]
+  },
+  "app\\page.tsx -> ./page-client": {
+    "id": 8460,
+    "files": [
+      "static/chunks/lucide-3a33302fb4a84329.js",
+      "static/chunks/framer-motion-8d4d444d6807ca72.js",
+      "static/chunks/8481-4e384e7155af3149.js",
+      "static/chunks/6874-3cb4ffcb65f2ca4b.js",
+      "static/chunks/8460.16b6f777e147bd24.js"
+    ]
+  }
+}

@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { Inter } from 'next/font/google';
+import { Inter, Source_Serif_4 } from 'next/font/google';
 import './globals.css';
 
 // next/font/google → font is self-hosted at build time, zero render-blocking
@@ -8,6 +8,14 @@ const inter = Inter({
     weight: ['300', '400', '500', '600', '700', '800'],
     display: 'swap',
     variable: '--font-inter',
+    preload: true,
+});
+
+const sourceSerif = Source_Serif_4({
+    subsets: ['latin'],
+    weight: ['400', '500', '600', '700', '800'],
+    display: 'swap',
+    variable: '--font-source-serif',
     preload: true,
 });
 
@@ -28,7 +36,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
     return (
-        <html lang="en" className={`dark ${inter.variable}`} suppressHydrationWarning>
+        <html lang="en" className={`dark ${inter.variable} ${sourceSerif.variable}`} suppressHydrationWarning>
             <head>
                 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
             </head>

@@ -788,6 +788,7 @@ export default function WorkspacePage() {
             let fullContent = '';
             let msgAgentOutputs: AgentOutputs = {};
             let msgMemories: MemoryChunk[] = [];
+            let streamError = '';
             const startTs = Date.now();
 
             while (true) {
@@ -857,10 +858,13 @@ export default function WorkspacePage() {
 
                             // ── 🔥 INCREMENT DEPTH SCORE ──
                             setDepthScore(prev => Math.min(prev + Math.floor(Math.random() * 3) + 2, 100));
+                        } else if (chunk.type === 'error') {
+                            streamError = chunk.message || 'The response pipeline failed';
                         }
                     } catch { /* skip malformed */ }
                 }
             }
+            if (streamError) throw new Error(streamError);
         } catch (err: unknown) {
             if (err instanceof Error && err.name !== 'AbortError') {
                 setMessages(prev => prev.map(m =>

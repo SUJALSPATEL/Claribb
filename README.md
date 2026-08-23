@@ -96,6 +96,19 @@ cp .env.local.example .env.local
 # Fill in your Supabase and AI API keys
 ```
 
+Contact form delivery also requires an SMTP account. Add these server-only variables to `.env.local` and your deployment settings:
+
+```bash
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=your-sender@gmail.com
+SMTP_PASSWORD=your-gmail-app-password
+SMTP_FROM=your-sender@gmail.com
+```
+
+Contact submissions are delivered to `4434sujal@gmail.com`. For Gmail, use an app password rather than your normal account password.
+
 ### 3. Set up Supabase database
 1. Create a new Supabase project at [supabase.com](https://supabase.com)
 2. Run `supabase/complete_setup.sql` in the **SQL Editor** (creates all tables, RLS policies, and triggers in one shot — no pgvector extension required)

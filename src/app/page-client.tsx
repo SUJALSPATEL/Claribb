@@ -1030,8 +1030,7 @@ export default function LandingPage() {
                     style={{ background: '#CD3775', borderBottom: '1px solid rgba(0,0,0,0.2)', whiteSpace: 'nowrap' }}>
                     <span className="w-1.5 h-1.5 rounded-full bg-white opacity-70 shrink-0" />
                     {/* Short label on mobile, full on sm+ */}
-                    <span className="sm:hidden" style={{ color: 'rgba(255,255,255,0.92)', overflow: 'hidden', textOverflow: 'ellipsis' }}>SPEEDRUN 2026 · Track 3</span>
-                    <span className="hidden sm:inline" style={{ color: 'rgba(255,255,255,0.92)' }}>SPEEDRUN 2026 · Track 3 — Multi-Agent Research Intelligence</span>
+                    <span style={{ color: 'rgba(255,255,255,0.92)', overflow: 'hidden', textOverflow: 'ellipsis' }}>Cooking Hard Every Time · What&apos;s on your mind today?</span>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide shrink-0"
                         style={{ background: 'rgba(255,255,255,0.18)', color: '#ffffff', border: '1px solid rgba(255,255,255,0.28)' }}>BETA</span>
                 </div>
@@ -1079,7 +1078,7 @@ export default function LandingPage() {
 
                         <motion.h1 initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.14, duration: 0.45 }}
                             className="font-bold leading-[1.06] mb-5"
-                            style={{ fontSize: 'clamp(34px,4.6vw,56px)', letterSpacing: '-0.025em' }}>
+                            style={{ fontSize: 'clamp(34px,4.6vw,56px)', letterSpacing: '-0.025em', fontFamily: 'var(--font-source-serif), Georgia, serif' }}>
                             <span style={{
                                 background: 'linear-gradient(180deg, #C8C8C8 0%, #FFFFFF 70%)',
                                 WebkitBackgroundClip: 'text',

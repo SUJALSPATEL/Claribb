@@ -316,9 +316,16 @@ export async function orchestrate(input: OrchestratorInput): Promise<Orchestrato
         onStatus?.({ step, message, detail });
     };
 
-    // Run Recall first (needed for Explorer confidence gating)
+    // Recall enriches the response, but it must not prevent a general-knowledge answer.
     emit('embedding', '🧠 Embedding query into semantic space...');
-    const recallResult = await runRecallAgent(query, projectId, userId);
+    let recallResult: RecallOutput;
+    try {
+        recallResult = await runRecallAgent(query, projectId, userId);
+    } catch (error) {
+        console.error('Recall agent error:', error);
+        recallResult = { memories: [], confidence: 0, used_count: 0 };
+        emit('recall', '🔍 Memory unavailable — continuing with fresh context');
+    }
 
     if (recallResult.memories.length > 0) {
         emit('recall', `🔍 Retrieved ${recallResult.memories.length} memories`, `Avg confidence: ${Math.round(recallResult.confidence * 100)}%`);
@@ -330,20 +337,32 @@ export async function orchestrate(input: OrchestratorInput): Promise<Orchestrato
     emit('parallel', '⚡ Running 5 agents in parallel...');
 
     const [explorerResult, critiqueResult, connectorResult, conflictResult] = await Promise.all([
-        runExplorerAgent(query, recallResult.confidence).then(r => {
+        runExplorerAgent(query, recallResult.confidence).catch(error => {
+            console.error('Explorer agent error:', error);
+            return { triggered: false, sources: [], summary: '' };
+        }).then(r => {
             if (r.triggered) emit('explorer', `🌐 Web search triggered`, `Found ${r.sources.length} sources`);
             else emit('explorer', `✅ Memory confidence high — skipping web search`);
             return r;
         }),
-        critiqueMode ? runCritiqueAgent(query, recallResult.memories).then(r => {
+        critiqueMode ? runCritiqueAgent(query, recallResult.memories).catch(error => {
+            console.error('Critique agent error:', error);
+            return { counterarguments: [], assumptions: [], gaps: [] };
+        }).then(r => {
             emit('critique', `🛡️ Critique agent found ${r.counterarguments.length} counterarguments`);
             return r;
         }) : Promise.resolve({ counterarguments: [], assumptions: [], gaps: [] }),
-        runConnectorAgent(query, recallResult.memories, sessionSummary).then(r => {
+        runConnectorAgent(query, recallResult.memories, sessionSummary).catch(error => {
+            console.error('Connector agent error:', error);
+            return { connections: [] };
+        }).then(r => {
             if (r.connections.length > 0) emit('connector', `🔗 Found ${r.connections.length} cross-topic connections`);
             return r;
         }),
-        runConflictDetector(query, recallResult.memories).then(r => {
+        runConflictDetector(query, recallResult.memories).catch(error => {
+            console.error('Conflict detector error:', error);
+            return { detected: false, conflicts: [] };
+        }).then(r => {
             if (r.detected) emit('conflict', `⚠️ Conflict detected in your research memory!`, `${r.conflicts.length} contradiction(s) found`);
             return r;
         }),

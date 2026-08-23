@@ -96,6 +96,7 @@ export default function ChatInterface({ projectId, sessionId, lastSession, onSes
             let fullContent = '';
             let agentOutputs: AgentOutputs | null = null;
             let memoriesUsed: MemoryChunk[] = [];
+            let streamError = '';
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -129,10 +130,13 @@ export default function ChatInterface({ projectId, sessionId, lastSession, onSes
                                     : msg
                             ));
                             setStreaming(false);
+                        } else if (data.type === 'error') {
+                            streamError = data.message || 'The response pipeline failed';
                         }
                     } catch { /* ignore parse errors */ }
                 }
             }
+            if (streamError) throw new Error(streamError);
         } catch (err: unknown) {
             if (err instanceof Error && err.name === 'AbortError') return;
             setMessages(prev => prev.map(msg =>
