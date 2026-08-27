@@ -29,9 +29,15 @@ export async function GET(req: NextRequest) {
             .eq('project_id', projectId)
             .limit(200);
 
+        const edges = (relationships || []).map((relationship) => ({
+            ...relationship,
+            source_id: relationship.from_concept_id,
+            target_id: relationship.to_concept_id,
+        }));
+
         return NextResponse.json({
             nodes: concepts || [],
-            edges: relationships || [],
+            edges,
         });
 
     } catch (error: unknown) {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { openai } from '@/lib/openai';
+import type { ResearchDigest } from '@/types';
 
 export const runtime = 'nodejs';
 
@@ -103,7 +104,17 @@ export async function POST(req: NextRequest) {
             temperature: 0.6,
         });
 
-        const parsed = JSON.parse(response.choices[0].message.content || '{}');
+        let parsed: {
+            connections_found?: ResearchDigest['connections_found'];
+            gaps_detected?: string[];
+            suggested_questions?: string[];
+        };
+        try {
+            parsed = JSON.parse(response.choices[0].message.content || '{}');
+        } catch (parseError) {
+            console.error('Digest JSON parse error:', parseError);
+            return NextResponse.json({ error: 'Digest provider returned invalid JSON' }, { status: 502 });
+        }
 
         // Store digest (non-fatal if table doesn't exist)
         let digestId = null;

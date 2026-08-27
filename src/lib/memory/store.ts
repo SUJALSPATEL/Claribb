@@ -115,13 +115,12 @@ export async function extractAndStoreConcepts(
     userId: string
 ): Promise<void> {
     try {
-        try {
-            const response = await openai.chat.completions.create({
-                model: 'llama-3.3-70b-versatile',
-                messages: [
-                    {
-                        role: 'system',
-                        content: `Extract key concepts and their relationships from the research text.
+        const response = await openai.chat.completions.create({
+            model: 'llama-3.3-70b-versatile',
+            messages: [
+                {
+                    role: 'system',
+                    content: `Extract key concepts and their relationships from the research text.
 Return ONLY a JSON object in this exact format:
 {
   "concepts": ["concept1", "concept2", ...],
@@ -130,87 +129,81 @@ Return ONLY a JSON object in this exact format:
   ]
 }
 Keep concepts concise (2-4 words). Extract 3-8 concepts. Extract 2-6 relationships.`
-                    },
-                    { role: 'user', content: content.slice(0, 3000) }
-                ],
-                response_format: { type: 'json_object' },
-                temperature: 0.2,
-                max_tokens: 500,
-            });
+                },
+                { role: 'user', content: content.slice(0, 3000) }
+            ],
+            response_format: { type: 'json_object' },
+            temperature: 0.2,
+            max_tokens: 500,
+        });
 
-            const raw = response.choices[0].message.content || '{}';
-            let parsed: { concepts?: string[]; relationships?: Array<{ from: string; to: string; type?: string; strength?: number }> };
-            try {
-                parsed = JSON.parse(raw);
-            } catch (e) {
-                console.error('Failed to parse concept extraction JSON:', e, 'raw response:', raw);
-                return; // abort extraction on parse failure
-            }
-            const { concepts = [], relationships = [] } = parsed;
-
-            if (concepts.length === 0) {
-                console.info('No concepts extracted from content.');
-                return;
-            }
-
-            const supabase = createAdminSupabaseClient();
-
-            // Upsert concepts with lowercased labels
-            const conceptRows = concepts.map((label: string) => ({
-                project_id: projectId,
-                user_id: userId,
-                label: label.toLowerCase().trim(),
-                cluster: 'general',
-                weight: 1,
-                color: '#6366f1',
-            }));
-            const { data: upsertedConcepts, error: upsertError } = await supabase
-                .from('concepts')
-                .upsert(conceptRows, { onConflict: 'project_id,label', ignoreDuplicates: false })
-                .select('id, label');
-            if (upsertError) {
-                console.error('Concept upsert error:', upsertError);
-                return;
-            }
-            // Increment weight for all concepts (new or existing)
-            const conceptIds = upsertedConcepts?.map((c: { id: string }) => c.id) || [];
-            if (conceptIds.length > 0) {
-                try {
-                    await supabase.rpc('increment_concept_weights', { concept_ids: conceptIds });
-                } catch (e) {
-                    // Fallback: manual weight increment
-                    await supabase
-                        .from('concepts')
-                        .update({ weight: supabase.raw('weight + 1') })
-                        .in('id', conceptIds);
-                }
-            }
-
-            // Build label → id map for relationship insertion
-            const conceptMap: Record<string, string> = {};
-            for (const c of upsertedConcepts || []) {
-                conceptMap[c.label.toLowerCase()] = c.id;
-            }
-
-            const relationshipRows = relationships
-                .filter((r) => conceptMap[r.from?.toLowerCase()] && conceptMap[r.to?.toLowerCase()])
-                .map((r) => ({
-                    project_id: projectId,
-                    from_concept_id: conceptMap[r.from.toLowerCase()],
-                    to_concept_id: conceptMap[r.to.toLowerCase()],
-                    relationship_type: r.type || 'related',
-                    strength: r.strength ?? 0.5,
-                }));
-            if (relationshipRows.length > 0) {
-                const { error: relError } = await supabase
-                    .from('concept_relationships')
-                    .upsert(relationshipRows, { onConflict: 'project_id,from_concept_id,to_concept_id', ignoreDuplicates: true });
-                if (relError) console.error('Relationship upsert error:', relError);
-            }
-        } catch (err) {
-            console.error('Concept extraction error:', err);
-            // Non-fatal — don't throw
+        const raw = response.choices[0].message.content || '{}';
+        let parsed: { concepts?: string[]; relationships?: Array<{ from: string; to: string; type?: string; strength?: number }> };
+        try {
+            parsed = JSON.parse(raw);
+        } catch (e) {
+            console.error('Failed to parse concept extraction JSON:', e, 'raw response:', raw);
+            return; // abort extraction on parse failure
         }
+        const { concepts = [], relationships = [] } = parsed;
+
+        if (concepts.length === 0) {
+            console.info('No concepts extracted from content.');
+            return;
+        }
+
+        const supabase = createAdminSupabaseClient();
+
+        // Upsert concepts with lowercased labels
+        const conceptRows = concepts.map((label: string) => ({
+            project_id: projectId,
+            user_id: userId,
+            label: label.toLowerCase().trim(),
+            cluster: 'general',
+            weight: 1,
+            color: '#6366f1',
+        }));
+        const { data: upsertedConcepts, error: upsertError } = await supabase
+            .from('concepts')
+            .upsert(conceptRows, { onConflict: 'project_id,label', ignoreDuplicates: false })
+            .select('id, label, weight');
+        if (upsertError) {
+            console.error('Concept upsert error:', upsertError);
+            return;
+        }
+
+        const conceptIds = upsertedConcepts?.map((c: { id: string }) => c.id) || [];
+        if (conceptIds.length > 0) {
+            try {
+                await supabase.rpc('increment_concept_weights', { concept_ids: conceptIds });
+            } catch {
+                // The RPC is optional; the graph remains usable without weight increments.
+            }
+        }
+
+        const conceptMap: Record<string, string> = {};
+        for (const c of upsertedConcepts || []) {
+            conceptMap[c.label.toLowerCase()] = c.id;
+        }
+
+        const relationshipRows = relationships
+            .filter((r) => conceptMap[r.from?.toLowerCase()] && conceptMap[r.to?.toLowerCase()])
+            .map((r) => ({
+                project_id: projectId,
+                from_concept_id: conceptMap[r.from.toLowerCase()],
+                to_concept_id: conceptMap[r.to.toLowerCase()],
+                relationship_type: r.type || 'related',
+                strength: r.strength ?? 0.5,
+            }));
+        if (relationshipRows.length > 0) {
+            const { error: relError } = await supabase
+                .from('concept_relationships')
+                .upsert(relationshipRows, { onConflict: 'project_id,from_concept_id,to_concept_id', ignoreDuplicates: true });
+            if (relError) console.error('Relationship upsert error:', relError);
+        }
+    } catch (err) {
+        console.error('Concept extraction error:', err);
+        // Non-fatal — don't throw
     }
 }
 
@@ -239,5 +232,5 @@ export async function calculateDepthScore(projectId: string): Promise<number> {
         Math.min(concepts / 40, 1) * 25 +
         Math.min(resolved / 10, 1) * 15;
 
-    return Math.round(score * 100);
+    return Math.round(score);
 }
