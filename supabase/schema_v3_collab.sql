@@ -2,6 +2,7 @@
 -- CLARIBB Schema v3 — Collab Feature
 -- Run this in Supabase SQL Editor (Dashboard > SQL Editor)
 -- Adds: research_servers, server_members tables
+-- Superseded by complete_setup.sql, which already contains these tables.
 -- ============================================================
 
 -- ============================================================
@@ -68,48 +69,7 @@ CREATE TRIGGER trg_server_members_count
 ALTER TABLE research_servers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE server_members   ENABLE ROW LEVEL SECURITY;
 
--- Public servers: anyone (authenticated) can read
-CREATE POLICY "Public servers are viewable by authenticated users"
-    ON research_servers FOR SELECT
-    TO authenticated
-    USING (is_public = TRUE OR owner_id = auth.uid() OR id IN (
-        SELECT server_id FROM server_members WHERE user_id = auth.uid()
-    ));
-
--- Only authenticated users can create servers
-CREATE POLICY "Authenticated users can create servers"
-    ON research_servers FOR INSERT
-    TO authenticated
-    WITH CHECK (owner_id = auth.uid());
-
--- Owner can update their own server
-CREATE POLICY "Owners can update their servers"
-    ON research_servers FOR UPDATE
-    TO authenticated
-    USING (owner_id = auth.uid());
-
--- Owner can delete their own server
-CREATE POLICY "Owners can delete their servers"
-    ON research_servers FOR DELETE
-    TO authenticated
-    USING (owner_id = auth.uid());
-
--- Members can read their own memberships
-CREATE POLICY "Members can view server memberships"
-    ON server_members FOR SELECT
-    TO authenticated
-    USING (user_id = auth.uid() OR server_id IN (
-        SELECT id FROM research_servers WHERE owner_id = auth.uid()
-    ));
-
--- Authenticated users can join (insert themselves)
-CREATE POLICY "Users can join servers"
-    ON server_members FOR INSERT
-    TO authenticated
-    WITH CHECK (user_id = auth.uid());
-
--- Users can leave (delete their own membership)
-CREATE POLICY "Users can leave servers"
-    ON server_members FOR DELETE
-    TO authenticated
-    USING (user_id = auth.uid());
+-- Access policies live in complete_setup.sql, together with the helper functions they
+-- need. The ones that used to be here referenced each other and failed with "infinite
+-- recursion detected in policy". Run complete_setup.sql after this file; until then
+-- RLS denies all direct access.

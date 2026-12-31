@@ -1,5 +1,10 @@
+-- Superseded by complete_setup.sql. Kept for databases that were built from the
+-- numbered files; run complete_setup.sql afterwards to bring policies up to date.
+
 -- Enable pgvector extension
-CREATE EXTENSION IF NOT EXISTS vector;
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;
+SET search_path = public, extensions;
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -122,65 +127,38 @@ ALTER TABLE research_digests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
 
 -- RLS Policies
+DROP POLICY IF EXISTS "Users can manage their own projects" ON projects;
 CREATE POLICY "Users can manage their own projects" ON projects
   FOR ALL USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users can manage their own memory" ON memory_chunks;
 CREATE POLICY "Users can manage their own memory" ON memory_chunks
   FOR ALL USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users can manage their own sessions" ON sessions;
 CREATE POLICY "Users can manage their own sessions" ON sessions
   FOR ALL USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users can manage their own messages" ON messages;
 CREATE POLICY "Users can manage their own messages" ON messages
   FOR ALL USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users can manage their own concepts" ON concepts;
 CREATE POLICY "Users can manage their own concepts" ON concepts
   FOR ALL USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users can manage concept relationships" ON concept_relationships;
 CREATE POLICY "Users can manage concept relationships" ON concept_relationships
   FOR ALL USING (
     EXISTS (SELECT 1 FROM concepts c WHERE c.id = from_concept_id AND c.user_id = auth.uid())
   );
 
+DROP POLICY IF EXISTS "Users can manage their digests" ON research_digests;
 CREATE POLICY "Users can manage their digests" ON research_digests
   FOR ALL USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS "Users can manage their own profile" ON user_profiles;
 CREATE POLICY "Users can manage their own profile" ON user_profiles
   FOR ALL USING (auth.uid() = id);
 
--- Similarity search function
-CREATE OR REPLACE FUNCTION search_memories(
-  query_embedding vector(1536),
-  match_project_id UUID,
-  match_user_id UUID,
-  match_threshold FLOAT DEFAULT 0.7,
-  match_count INT DEFAULT 8
-)
-RETURNS TABLE (
-  id UUID,
-  content TEXT,
-  source_type TEXT,
-  source_label TEXT,
-  importance_score FLOAT,
-  access_count INT,
-  similarity FLOAT,
-  created_at TIMESTAMPTZ
-)
-LANGUAGE SQL STABLE
-AS $$
-  SELECT
-    mc.id,
-    mc.content,
-    mc.source_type,
-    mc.source_label,
-    mc.importance_score,
-    mc.access_count,
-    1 - (mc.embedding <=> query_embedding) AS similarity,
-    mc.created_at
-  FROM memory_chunks mc
-  WHERE mc.project_id = match_project_id
-    AND mc.user_id = match_user_id
-    AND 1 - (mc.embedding <=> query_embedding) > match_threshold
-  ORDER BY similarity DESC
-  LIMIT match_count;
-$$;
+-- Memory search functions are added by schema_v2_addendum.sql.
