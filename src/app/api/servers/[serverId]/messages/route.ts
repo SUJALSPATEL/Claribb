@@ -1,135 +1,90 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient, createAdminSupabaseClient } from '@/lib/supabase/server';
+import { ApiError, errorResponse, isUuid, readJson, requireText } from '@/lib/api/errors';
+import { requireUser } from '@/lib/auth/guard';
+import { limitServerMessages } from '@/lib/security/rate-limit';
+import { getDisplayName, requireMembership } from '@/lib/servers/access';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 
+const MAX_PAGE = 100;
+
+/** Points at the oldest message of a page. The id breaks ties between equal timestamps. */
+function parseCursor(value: string): { createdAt: string; id: string } {
+    const separator = value.lastIndexOf('_');
+    const createdAt = value.slice(0, separator);
+    const id = value.slice(separator + 1);
+    // Both parts go into a filter expression, so accept nothing but a timestamp and a UUID
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/.test(createdAt) || !isUuid(id)) {
+        throw new ApiError(400, 'Invalid cursor');
+    }
+    return { createdAt, id };
+}
+
 /**
- * GET /api/servers/[serverId]/messages?limit=100
- * Fetch messages for a server. Uses admin client — no RLS block.
+ * GET /api/servers/[serverId]/messages?limit=100&before=<cursor>
+ * Returns the newest messages, or the newest ones older than `before`, in chronological
+ * order. `nextCursor` is null once the start of the conversation is reached.
  */
 export async function GET(req: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
     try {
         const { serverId } = await params;
+        const user = await requireUser(req);
+        await requireMembership(serverId, user.id);
 
-        // Auth check
-        let userId: string | null = null;
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-            userId = user.id;
-        } else {
-            const authHeader = req.headers.get('Authorization');
-            if (authHeader?.startsWith('Bearer ')) {
-                const admin = createAdminSupabaseClient();
-                const { data: { user: tu } } = await admin.auth.getUser(authHeader.slice(7));
-                if (tu) userId = tu.id;
-            }
-        }
-        if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const { searchParams } = new URL(req.url);
+        const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '', 10) || MAX_PAGE, 1), MAX_PAGE);
+        const before = searchParams.get('before');
 
-        const admin = createAdminSupabaseClient();
-
-        // Verify membership
-        const { data: membership } = await admin
-            .from('server_members')
-            .select('role')
-            .eq('server_id', serverId)
-            .eq('user_id', userId)
-            .maybeSingle();
-
-        if (!membership) return NextResponse.json({ error: 'Not a member' }, { status: 403 });
-
-        const limit = parseInt(new URL(req.url).searchParams.get('limit') || '100');
-
-        const { data: messages, error } = await admin
+        let query = createAdminSupabaseClient()
             .from('server_messages')
             .select('*')
-            .eq('server_id', serverId)
-            .order('created_at', { ascending: true })
-            .limit(limit);
+            .eq('server_id', serverId);
+        if (before) {
+            const { createdAt, id } = parseCursor(before);
+            query = query.or(`created_at.lt."${createdAt}",and(created_at.eq."${createdAt}",id.lt.${id})`);
+        }
+        // One extra row shows whether there is another page
+        const { data, error } = await query
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(limit + 1);
+        if (error) throw new Error(error.message);
 
-        if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-        return NextResponse.json({ messages: messages || [] });
-    } catch (err) {
-        console.error('[messages GET]', err);
-        return NextResponse.json({ error: String(err) }, { status: 500 });
+        const page = (data ?? []).slice(0, limit);
+        const oldest = page.at(-1);
+        return NextResponse.json({
+            messages: page.reverse(),
+            nextCursor: (data ?? []).length > limit && oldest ? `${oldest.created_at}_${oldest.id}` : null,
+        });
+    } catch (error) {
+        return errorResponse(error, 'messages GET', 'Failed to load messages');
     }
 }
 
-/**
- * POST /api/servers/[serverId]/messages
- * Send a user message to a server's chat.
- * Uses admin client to bypass RLS — membership is verified manually.
- */
+/** POST /api/servers/[serverId]/messages — the author always comes from the session. */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
     try {
         const { serverId } = await params;
+        const user = await requireUser(req, { allowDemo: false });
+        await requireMembership(serverId, user.id);
+        const content = requireText((await readJson(req)).content, 'content', 8000);
+        await limitServerMessages(user.id);
 
-        // Auth: cookie-based first, then Bearer token fallback
-        let userId: string | null = null;
-        let userName = 'Researcher';
-
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-
-        if (user) {
-            userId = user.id;
-            userName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Researcher';
-        } else {
-            const authHeader = req.headers.get('Authorization');
-            if (authHeader?.startsWith('Bearer ')) {
-                const token = authHeader.slice(7);
-                const admin = createAdminSupabaseClient();
-                const { data: { user: tokenUser } } = await admin.auth.getUser(token);
-                if (tokenUser) {
-                    userId = tokenUser.id;
-                    userName = tokenUser.user_metadata?.full_name || tokenUser.email?.split('@')[0] || 'Researcher';
-                }
-            }
-        }
-
-        if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const admin = createAdminSupabaseClient();
-
-        // Verify membership
-        const { data: membership } = await admin
-            .from('server_members')
-            .select('role')
-            .eq('server_id', serverId)
-            .eq('user_id', userId)
-            .maybeSingle();
-
-        if (!membership) return NextResponse.json({ error: 'Not a member of this server' }, { status: 403 });
-
-        const body = await req.json();
-        const content = body.content?.trim();
-        const displayName = body.user_name || userName; // client can override display name
-
-        if (!content) return NextResponse.json({ error: 'content is required' }, { status: 400 });
-
-        // Insert via admin — bypasses RLS completely
-        const { data: message, error: insertErr } = await admin
+        const { data: message, error } = await createAdminSupabaseClient()
             .from('server_messages')
             .insert({
                 server_id: serverId,
-                user_id: userId,
-                user_name: displayName,
+                user_id: user.id,
+                user_name: await getDisplayName(user),
                 role: 'user',
                 content,
             })
             .select()
             .single();
-
-        if (insertErr) {
-            console.error('[messages POST] insert error:', insertErr);
-            return NextResponse.json({ error: insertErr.message }, { status: 500 });
-        }
-
+        if (error) throw new Error(error.message);
         return NextResponse.json({ message });
-    } catch (err) {
-        console.error('[messages POST]', err);
-        return NextResponse.json({ error: String(err) }, { status: 500 });
+    } catch (error) {
+        return errorResponse(error, 'messages POST', 'Failed to send the message');
     }
 }

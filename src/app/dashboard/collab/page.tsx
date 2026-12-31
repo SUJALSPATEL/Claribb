@@ -10,7 +10,8 @@ interface Server {
     name: string;
     description?: string;
     icon?: string;
-    invite_code: string;
+    /** Only present for servers the user belongs to. */
+    invite_code?: string;
     is_public?: boolean;
     members_count?: number;
     owner_id?: string;
@@ -103,16 +104,19 @@ export default function CollabPage() {
         }
     };
 
-    const joinByCode = async () => {
+    const joinByCode = () => {
         const code = joinCode.trim().toUpperCase();
-        if (!code) return;
+        if (code) join({ invite_code: code });
+    };
+
+    const join = async (target: { invite_code: string } | { server_id: string }) => {
         setJoining(true);
         setJoinError('');
         try {
             const res = await fetch('/api/servers/join', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ invite_code: code }),
+                body: JSON.stringify(target),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Invalid invite code');
@@ -170,7 +174,7 @@ export default function CollabPage() {
             {/* Tabs */}
             <div style={{ display: 'flex', gap: 4, marginBottom: '1.5rem', borderBottom: '1px solid #1a1a1a' }}>
                 {TABS.map(t => (
-                    <button key={t.id} onClick={() => setTab(t.id)}
+                    <button key={t.id} onClick={() => { setTab(t.id); setJoinError(''); }}
                         style={{
                             padding: '0.55rem 1rem', background: 'none', border: 'none', cursor: 'pointer',
                             color: tab === t.id ? '#e0e0e0' : '#555', fontSize: '0.82rem', fontWeight: tab === t.id ? 600 : 400,
@@ -229,7 +233,7 @@ export default function CollabPage() {
                                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                                             <Hash size={11} style={{ color: '#444' }} />
                                             <code style={{ color: '#555', fontSize: '0.72rem', fontFamily: 'monospace' }}>{server.invite_code}</code>
-                                            <button onClick={e => { e.stopPropagation(); copyCode(server.invite_code); }}
+                                            <button onClick={e => { e.stopPropagation(); copyCode(server.invite_code ?? ''); }}
                                                 style={{ background: 'none', border: 'none', color: copiedCode === server.invite_code ? '#E83E8C' : '#333', cursor: 'pointer', padding: 2 }}>
                                                 {copiedCode === server.invite_code ? <Check size={11} /> : <Copy size={11} />}
                                             </button>
@@ -258,6 +262,12 @@ export default function CollabPage() {
                         <button type="submit" style={{ padding: '0.55rem 1rem', borderRadius: 8, background: '#1a1a1a', border: '1px solid #2a2a2a', color: '#888', fontSize: '0.8rem', cursor: 'pointer' }}>Search</button>
                     </form>
 
+                    {joinError && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 12, color: '#ef4444', fontSize: '0.78rem' }}>
+                            <AlertCircle size={13} /> {joinError}
+                        </div>
+                    )}
+
                     {loadingPublic ? (
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#444', fontSize: '0.85rem' }}>
                             <Loader2 size={16} style={{ animation: 'spin 1s linear infinite' }} /> Loading...
@@ -280,7 +290,7 @@ export default function CollabPage() {
                                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: '#555', fontSize: '0.75rem', marginRight: 8 }}>
                                         <Users size={12} />{server.members_count || 1}
                                     </div>
-                                    <button onClick={() => { setJoinCode(server.invite_code); setTab('join'); }}
+                                    <button onClick={() => join({ server_id: server.id })} disabled={joining}
                                         style={{ padding: '0.4rem 0.8rem', borderRadius: 8, background: 'rgba(232,62,140,0.08)', border: '1px solid rgba(232,62,140,0.2)', color: '#E83E8C', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}>
                                         Join
                                     </button>
@@ -295,12 +305,12 @@ export default function CollabPage() {
             {tab === 'join' && (
                 <div style={{ maxWidth: 420 }}>
                     <p style={{ color: '#666', fontSize: '0.82rem', marginBottom: '1rem' }}>
-                        Enter an invite code (format: <code style={{ color: '#888', fontFamily: 'monospace' }}>CLR-XXXXXX</code>) shared by another researcher
+                        Enter an invite code (format: <code style={{ color: '#888', fontFamily: 'monospace' }}>CLR-XXXXXXXXXX</code>) shared by another researcher
                     </p>
                     <div style={{ display: 'flex', gap: 8 }}>
                         <input value={joinCode} onChange={e => setJoinCode(e.target.value.toUpperCase())}
                             onKeyDown={e => e.key === 'Enter' && joinByCode()}
-                            placeholder="CLR-XXXXXX"
+                            placeholder="CLR-XXXXXXXXXX"
                             style={{ flex: 1, padding: '0.65rem 0.75rem', borderRadius: 8, background: '#111', border: '1px solid #222', color: '#e0e0e0', fontSize: '0.9rem', fontFamily: 'monospace', outline: 'none', textTransform: 'uppercase' }} />
                         <button onClick={joinByCode} disabled={!joinCode.trim() || joining}
                             style={{ padding: '0.65rem 1.2rem', borderRadius: 8, background: '#E83E8C', color: '#fff', border: 'none', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer', opacity: (!joinCode.trim() || joining) ? 0.5 : 1 }}>
@@ -376,7 +386,7 @@ export default function CollabPage() {
                             <p style={{ color: '#666', fontSize: '0.8rem', marginBottom: '1rem' }}>Enter invite code from another researcher</p>
                             <input value={joinCode} onChange={e => setJoinCode(e.target.value.toUpperCase())}
                                 onKeyDown={e => e.key === 'Enter' && joinByCode()}
-                                placeholder="CLR-XXXXXX"
+                                placeholder="CLR-XXXXXXXXXX"
                                 style={{ width: '100%', boxSizing: 'border-box', padding: '0.65rem 0.75rem', borderRadius: 8, background: '#0a0a0a', border: '1px solid #222', color: '#e0e0e0', fontSize: '0.95rem', fontFamily: 'monospace', outline: 'none', marginBottom: 8, letterSpacing: '0.05em' }} />
                             {joinError && (
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, color: '#ef4444', fontSize: '0.78rem' }}>

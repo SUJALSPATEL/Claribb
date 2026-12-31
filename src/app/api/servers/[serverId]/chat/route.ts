@@ -1,60 +1,45 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient, createAdminSupabaseClient } from '@/lib/supabase/server';
+import { ApiError, errorResponse, readJson, requireText } from '@/lib/api/errors';
+import { requireUser } from '@/lib/auth/guard';
 import { openai } from '@/lib/openai';
+import { limitAi } from '@/lib/security/rate-limit';
+import { requireMembership } from '@/lib/servers/access';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
+export const maxDuration = 30;
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
     try {
         const { serverId } = await params;
+        const user = await requireUser(req, { allowDemo: false });
+        await requireMembership(serverId, user.id);
+        const question = requireText((await readJson(req)).question, 'question', 8000);
+        await limitAi(user.id);
 
-        // Auth: try cookie-based first, then Bearer token fallback
-        let userId: string | null = null;
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-
-        if (user) {
-            userId = user.id;
-        } else {
-            // Fallback: Bearer token sent from client
-            const authHeader = req.headers.get('Authorization');
-            if (authHeader?.startsWith('Bearer ')) {
-                const token = authHeader.slice(7);
-                const admin = createAdminSupabaseClient();
-                const { data: { user: tokenUser } } = await admin.auth.getUser(token);
-                if (tokenUser) userId = tokenUser.id;
-            }
-        }
-
-        if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
+        // Names and history come from the database: a caller could put words in others' mouths
         const admin = createAdminSupabaseClient();
+        const [server, recent] = await Promise.all([
+            admin.from('research_servers').select('name').eq('id', serverId).single(),
+            admin.from('server_messages').select('user_id, user_name, role, content').eq('server_id', serverId)
+                .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(11),
+        ]);
+        const loadError = server.error ?? recent.error;
+        if (loadError) throw new Error(loadError.message);
 
-        // Verify user is a member of this server
-        const { data: membership } = await admin
-            .from('server_members')
-            .select('role')
-            .eq('server_id', serverId)
-            .eq('user_id', userId)
-            .maybeSingle();
-
-        if (!membership) return NextResponse.json({ error: 'Not a server member' }, { status: 403 });
-
-        const { question, serverName, history } = await req.json();
-        if (!question?.trim()) return NextResponse.json({ error: 'question required' }, { status: 400 });
-
-        // Build context from recent chat history
-        const recentHistory = (history || []).slice(-10).map((m: { role: string; content: string; user_name?: string }) => ({
-            role: m.role === 'ai' ? 'assistant' : 'user',
-            content: m.role === 'user' ? `${m.user_name || 'Researcher'}: ${m.content}` : m.content,
+        // The question itself was usually just posted as a message
+        const latest = recent.data?.[0];
+        const alreadyPosted = latest?.role === 'user' && latest.user_id === user.id && latest.content === question;
+        const recentHistory = (recent.data ?? []).slice(alreadyPosted ? 1 : 0).slice(0, 10).reverse().map(m => ({
+            role: m.role === 'ai' ? 'assistant' as const : 'user' as const,
+            content: m.role === 'ai' ? m.content : `${m.user_name}: ${m.content}`,
         }));
 
         const response = await openai.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
             messages: [
                 {
                     role: 'system',
-                    content: `You are Claribb.AI, an AI research assistant inside a collaborative research server called "${serverName || 'Research Server'}".
+                    content: `You are Claribb.AI, an AI research assistant inside a collaborative research server called "${server.data?.name}".
 
 LANGUAGE RULE (most important): Always reply in the SAME language/style as the user's message.
 - If the user writes in English → reply in English.
@@ -71,27 +56,24 @@ BEHAVIOR:
                 { role: 'user', content: question },
             ],
             temperature: 0.7,
-            max_tokens: 500,
+            max_tokens: 1000,
         });
 
-        const aiContent = response.choices[0].message.content || 'I could not generate a response.';
+        const content = response.choices[0].message.content?.trim();
+        if (!content) throw new ApiError(502, 'The assistant returned an empty answer. Please try again.');
 
-        // Save AI message using admin client (bypasses RLS — AI writes on behalf of system)
-        const { error: insertErr } = await admin.from('server_messages').insert({
+        // Attributed to the user who asked; the role marks it as the assistant's
+        const { error } = await admin.from('server_messages').insert({
             server_id: serverId,
-            user_id: userId,          // attributed to the user who triggered it
+            user_id: user.id,
             user_name: 'Claribb.AI',
             role: 'ai',
-            content: aiContent,
+            content,
         });
+        if (error) throw new Error(error.message);
 
-        if (insertErr) {
-            console.error('[server chat AI] insert error:', insertErr);
-        }
-
-        return NextResponse.json({ content: aiContent });
-    } catch (err) {
-        console.error('[server chat AI]', err);
-        return NextResponse.json({ error: String(err) }, { status: 500 });
+        return NextResponse.json({ content });
+    } catch (error) {
+        return errorResponse(error, 'server chat', 'The assistant could not answer');
     }
 }

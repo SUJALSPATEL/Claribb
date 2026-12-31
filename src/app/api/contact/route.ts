@@ -1,46 +1,56 @@
 import { NextRequest, NextResponse } from 'next/server';
 import nodemailer from 'nodemailer';
+import { ApiError, errorResponse, readJson, requireText } from '@/lib/api/errors';
+import { limitContact } from '@/lib/security/rate-limit';
 
-const CONTACT_EMAIL = '4434sujal@gmail.com';
+export const runtime = 'nodejs';
+
+const CONTACT_EMAIL = process.env.CONTACT_EMAIL || '4434sujal@gmail.com';
+
+/** One line without control characters: these values end up in email headers. */
+const singleLine = (text: string) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+const optional = (value: unknown, name: string, maxLength: number, fallback: string) =>
+    typeof value === 'string' && value.trim() ? singleLine(requireText(value, name, maxLength)) : fallback;
 
 export async function POST(req: NextRequest) {
     try {
-        const { name, email, company, subject, message } = await req.json();
+        const body = await readJson(req);
 
-        if (typeof name !== 'string' || typeof email !== 'string' || typeof message !== 'string' || !name.trim() || !email.trim() || !message.trim()) {
-            return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
+        // Hidden from people, but bots fill it in. Answer normally so they learn nothing.
+        if (typeof body.website === 'string' && body.website.trim()) return NextResponse.json({ success: true });
+
+        const name = singleLine(requireText(body.name, 'Name', 100));
+        const email = requireText(body.email, 'Email', 254);
+        const message = requireText(body.message, 'Message', 5000);
+        const company = optional(body.company, 'Company', 150, 'Not provided');
+        const subject = optional(body.subject, 'Subject', 150, 'General enquiry');
+        if (!/^[^\s@<>,;:"()[\]\\]+@[^\s@<>,;:"()[\]\\]+\.[^\s@<>,;:"()[\]\\]+$/.test(email)) {
+            throw new ApiError(400, 'Please provide a valid email address');
         }
 
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-            return NextResponse.json({ error: 'Please provide a valid email address' }, { status: 400 });
+        await limitContact(req);
+
+        const { SMTP_HOST, SMTP_USER, SMTP_PASSWORD } = process.env;
+        if (!SMTP_HOST || !SMTP_USER || !SMTP_PASSWORD) {
+            console.error('[contact] SMTP_HOST, SMTP_USER and SMTP_PASSWORD are required');
+            throw new ApiError(503, 'The contact form is unavailable right now. Please try again later.');
         }
 
-        const smtpHost = process.env.SMTP_HOST;
-        const smtpUser = process.env.SMTP_USER;
-        const smtpPassword = process.env.SMTP_PASSWORD;
-        if (!smtpHost || !smtpUser || !smtpPassword) {
-            console.error('Contact email is not configured: SMTP_HOST, SMTP_USER, and SMTP_PASSWORD are required');
-            return NextResponse.json({ error: 'Contact email is not configured yet' }, { status: 503 });
-        }
-
-        const transporter = nodemailer.createTransport({
-            host: smtpHost,
+        await nodemailer.createTransport({
+            host: SMTP_HOST,
             port: Number(process.env.SMTP_PORT || 587),
             secure: process.env.SMTP_SECURE === 'true',
-            auth: { user: smtpUser, pass: smtpPassword },
-        });
-
-        await transporter.sendMail({
-            from: process.env.SMTP_FROM || smtpUser,
+            auth: { user: SMTP_USER, pass: SMTP_PASSWORD },
+        }).sendMail({
+            from: process.env.SMTP_FROM || SMTP_USER,
             to: CONTACT_EMAIL,
-            replyTo: email.trim(),
-            subject: `[Claribb Contact] ${String(subject || 'General enquiry').trim()} — ${name.trim()}`,
-            text: `Name: ${name.trim()}\nEmail: ${email.trim()}\nCompany / Institution: ${String(company || 'Not provided').trim()}\nSubject: ${String(subject || 'General enquiry').trim()}\n\n${message.trim()}`,
+            replyTo: email,
+            subject: `[Claribb Contact] ${subject} — ${name}`,
+            text: `Name: ${name}\nEmail: ${email}\nCompany / Institution: ${company}\nSubject: ${subject}\n\n${message}`,
         });
 
         return NextResponse.json({ success: true });
-    } catch (err) {
-        console.error('Contact API error:', err);
-        return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
+    } catch (error) {
+        return errorResponse(error, 'contact', 'Failed to send message');
     }
 }

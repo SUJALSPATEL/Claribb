@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     Users, Copy, Check, Hash, Globe, Lock, ArrowLeft,
@@ -78,6 +78,8 @@ export default function ServerDetailPage() {
     const [togglingVisibility, setTogglingVisibility] = useState(false);
     const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
     const [aiError, setAiError] = useState<string | null>(null);
+    const [olderCursor, setOlderCursor] = useState<string | null>(null);
+    const [loadingOlder, setLoadingOlder] = useState(false);
     const [isMobile, setIsMobile] = useState(false);
 
     useEffect(() => {
@@ -87,7 +89,11 @@ export default function ServerDetailPage() {
         return () => window.removeEventListener('resize', check);
     }, []);
     const bottomRef = useRef<HTMLDivElement>(null);
+    const scrollRef = useRef<HTMLDivElement>(null);
+    // Distance from the bottom to restore after older messages are inserted above
+    const keepOffsetRef = useRef<number | null>(null);
     const channelRef = useRef<RealtimeChannel | null>(null);
+    const memberIdsRef = useRef<Set<string>>(new Set());
     const presenceChannelRef = useRef<RealtimeChannel | null>(null);
 
     // Get current user
@@ -119,7 +125,9 @@ export default function ServerDetailPage() {
         try {
             const res = await fetch(`/api/servers?members=${id}`);
             const data = await res.json();
-            setMembers(data.members || []);
+            const loaded: Member[] = data.members || [];
+            memberIdsRef.current = new Set(loaded.map(m => m.user_id));
+            setMembers(loaded);
         } catch { /* silent */ }
     }, [id]);
 
@@ -138,10 +146,10 @@ export default function ServerDetailPage() {
                 const incoming: ChatMessage[] = data.messages || [];
                 if (replace) {
                     setMessages(incoming);
+                    setOlderCursor(data.nextCursor ?? null);
                 } else {
                     // Merge: keep existing messages, add any new from DB, drop temp IDs that now have real DB counterparts
                     setMessages(prev => {
-                        const existingRealIds = new Set(incoming.map((m: ChatMessage) => m.id));
                         // Remove temp messages that are duplicated in DB (matched by content+time proximity)
                         const withoutStaleTemps = prev.filter(m => {
                             if (!m.id.startsWith('temp_') && !m.id.startsWith('ai_temp_')) return true;
@@ -208,25 +216,14 @@ export default function ServerDetailPage() {
                 const onlineIds = new Set(Object.keys(state));
                 setOnlineUserIds(onlineIds);
 
-                // Also update members list with any new online users not in DB yet
-                const onlineUsersInState: Record<string, Array<{ user_id?: string; name?: string }>> = state as Record<string, Array<{ user_id?: string; name?: string }>>;
-                setMembers(prev => {
-                    const existingIds = new Set(prev.map(m => m.user_id));
-                    const toAdd: Member[] = [];
-                    Object.values(onlineUsersInState).flat().forEach((u) => {
-                        if (u.user_id && !existingIds.has(u.user_id)) {
-                            toAdd.push({ user_id: u.user_id, name: u.name || 'Researcher', role: 'member', online: true });
-                        }
-                    });
-                    if (toAdd.length === 0) return prev;
-                    return [...prev, ...toAdd];
-                });
+                // Someone joined since the list was loaded. Names come from the server only:
+                // whatever a client announces about itself here is unverified.
+                if ([...onlineIds].some(userId => !memberIdsRef.current.has(userId))) fetchMembers();
             })
             .subscribe(async (status) => {
                 if (status === 'SUBSCRIBED') {
                     await presence.track({
                         user_id: currentUser.id,
-                        name: currentUser.name,
                         online_at: new Date().toISOString(),
                     });
                 }
@@ -234,12 +231,48 @@ export default function ServerDetailPage() {
 
         presenceChannelRef.current = presence;
         return () => { supabase.removeChannel(presence); };
-    }, [id, supabase, currentUser]);
+    }, [id, supabase, currentUser, fetchMembers]);
 
-    // Auto scroll
+    const loadOlder = async () => {
+        if (!olderCursor || loadingOlder) return;
+        setLoadingOlder(true);
+        try {
+            const res = await fetch(`/api/servers/${id}/messages?before=${encodeURIComponent(olderCursor)}`, { headers: await getAuthHeaders() });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            const older: ChatMessage[] = data.messages;
+            const list = scrollRef.current;
+            keepOffsetRef.current = list ? list.scrollHeight - list.scrollTop : null;
+            setMessages(prev => {
+                const known = new Set(prev.map(m => m.id));
+                return [...older.filter(m => !known.has(m.id)), ...prev];
+            });
+            setOlderCursor(data.nextCursor ?? null);
+        } catch (err) {
+            console.error('[loadOlder]', err);
+            setAiError('Earlier messages could not be loaded.');
+        } finally {
+            setLoadingOlder(false);
+        }
+    };
+
+    // Stay in place when older messages are inserted above
+    useLayoutEffect(() => {
+        const list = scrollRef.current;
+        if (!list || keepOffsetRef.current === null) return;
+        list.scrollTop = list.scrollHeight - keepOffsetRef.current;
+        keepOffsetRef.current = null;
+    }, [messages]);
+
+    // Follow the conversation only when something is added at the end
+    const lastMessageId = messages.at(-1)?.id;
     useEffect(() => {
         bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, [messages]);
+    }, [lastMessageId]);
+
+    // The stored message may already have arrived over the live connection
+    const replaceTemp = (tempId: string, stored: ChatMessage) => setMessages(prev =>
+        prev.filter(m => m.id !== stored.id).map(m => m.id === tempId ? stored : m));
 
     const getAuthHeaders = async () => {
         const { data: { session } } = await supabase.auth.getSession();
@@ -254,6 +287,7 @@ export default function ServerDetailPage() {
         const content = input.trim();
         setInput('');
         setSending(true);
+        setAiError(null);
 
         // Optimistic update — show message immediately
         const tempId = `temp_${Date.now()}`;
@@ -273,21 +307,24 @@ export default function ServerDetailPage() {
             const res = await fetch(`/api/servers/${id}/messages`, {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({ content, user_name: currentUser.name }),
+                body: JSON.stringify({ content }),
             });
             if (res.ok) {
                 const data = await res.json();
                 // Replace temp message with real one from DB
                 if (data.message) {
-                    setMessages(prev => prev.map(m => m.id === tempId ? data.message : m));
+                    replaceTemp(tempId, data.message);
                 }
             } else {
-                // Remove optimistic on failure
+                // Remove optimistic on failure, and give the text back
                 setMessages(prev => prev.filter(m => m.id !== tempId));
-                console.error('[sendMessage] error:', res.status);
+                setInput(content);
+                setAiError((await res.json().catch(() => null))?.error || 'The message could not be sent.');
             }
         } catch (err) {
             setMessages(prev => prev.filter(m => m.id !== tempId));
+            setInput(content);
+            setAiError('The message could not be sent. Check your connection.');
             console.error('[sendMessage]', err);
         } finally {
             setSending(false);
@@ -323,24 +360,24 @@ export default function ServerDetailPage() {
             const msgRes = await fetch(`/api/servers/${id}/messages`, {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({ content: question, user_name: currentUser.name }),
+                body: JSON.stringify({ content: question }),
             });
             if (msgRes.ok) {
                 const data = await msgRes.json();
                 if (data.message) {
-                    setMessages(prev => prev.map(m => m.id === tempId ? data.message : m));
+                    replaceTemp(tempId, data.message);
                 }
+            } else {
+                setMessages(prev => prev.filter(m => m.id !== tempId));
+                setInput(question);
+                throw new Error((await msgRes.json().catch(() => null))?.error || 'The question could not be sent.');
             }
 
             // Ask AI (returns AI message saved to DB)
             const res = await fetch(`/api/servers/${id}/chat`, {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({
-                    question,
-                    serverName: server.name,
-                    history: messages.slice(-10),
-                }),
+                body: JSON.stringify({ question }),
             });
 
             if (res.ok) {
@@ -352,7 +389,7 @@ export default function ServerDetailPage() {
             }
         } catch (err) {
             console.error('[askAI]', err);
-            setAiError('Failed to reach AI. Check your connection.');
+            setAiError(err instanceof Error && err.name !== 'TypeError' ? err.message : 'Failed to reach AI. Check your connection.');
         } finally {
             setAskingAI(false);
         }
@@ -377,11 +414,13 @@ export default function ServerDetailPage() {
                 headers,
                 body: JSON.stringify({ is_public: !server.is_public }),
             });
-            if (res.ok) {
-                setServer(prev => prev ? { ...prev, is_public: !prev.is_public } : prev);
-            }
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            // Going private also replaces the invite code
+            setServer(prev => prev ? { ...prev, is_public: data.server.is_public, invite_code: data.server.invite_code } : prev);
         } catch (err) {
             console.error('[toggleVisibility]', err);
+            setAiError('The visibility could not be changed.');
         } finally {
             setTogglingVisibility(false);
         }
@@ -473,7 +512,7 @@ export default function ServerDetailPage() {
                     </div>
 
                     {/* Messages */}
-                    <div style={{ flex: 1, overflowY: 'auto', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                    <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                         {loadingMsgs ? (
                             <div style={{ display: 'flex', justifyContent: 'center', paddingTop: '3rem', color: '#333', fontSize: '0.8rem' }}>
                                 <Loader2 size={14} style={{ animation: 'spin 1s linear infinite', marginRight: 6 }} /> Loading messages...
@@ -487,6 +526,12 @@ export default function ServerDetailPage() {
                             </motion.div>
                         ) : (
                             <>
+                                {olderCursor && (
+                                    <button onClick={loadOlder} disabled={loadingOlder}
+                                        style={{ alignSelf: 'center', padding: '0.35rem 0.9rem', borderRadius: 99, background: '#111', border: '1px solid #222', color: '#888', fontSize: '0.72rem', cursor: 'pointer', flexShrink: 0 }}>
+                                        {loadingOlder ? 'Loading…' : 'Load earlier messages'}
+                                    </button>
+                                )}
                                 {messages.map((msg, i) => {
                                     const isMe = msg.user_id === currentUser?.id && msg.role === 'user';
                                     const isAI = msg.role === 'ai';
@@ -541,12 +586,12 @@ export default function ServerDetailPage() {
                                         </div>
                                     </div>
                                 )}
-                                {aiError && (
-                                    <div style={{ padding: '8px 14px', borderRadius: 8, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', fontSize: '0.75rem', color: '#f87171', marginTop: 4 }}>
-                                        ⚠️ {aiError}
-                                    </div>
-                                )}
                             </>
+                        )}
+                        {aiError && (
+                            <div role="alert" style={{ padding: '8px 14px', borderRadius: 8, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', fontSize: '0.75rem', color: '#f87171', marginTop: 4 }}>
+                                ⚠️ {aiError}
+                            </div>
                         )}
                         <div ref={bottomRef} />
                     </div>

@@ -16,7 +16,7 @@ const SUBJECTS = [
 ];
 
 export default function ContactPage() {
-    const [form, setForm] = useState({ name: '', email: '', company: '', subject: SUBJECTS[0], message: '' });
+    const [form, setForm] = useState({ name: '', email: '', company: '', subject: SUBJECTS[0], message: '', website: '' });
     const [submitting, setSubmitting] = useState(false);
     const [done, setDone] = useState(false);
     const [error, setError] = useState('');
@@ -34,7 +34,6 @@ export default function ContactPage() {
         setError('');
         setSubmitting(true);
         try {
-            // Send to your backend / formspree / email service
             const response = await fetch('/api/contact', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -183,13 +182,17 @@ export default function ContactPage() {
                                         <p style={{ fontSize: 14, color: 'rgba(255,255,255,0.4)', lineHeight: 1.6, margin: '0 0 28px' }}>
                                             Thanks for reaching out, {form.name.split(' ')[0]}. We&apos;ll get back to you at <strong style={{ color: 'rgba(255,255,255,0.6)' }}>{form.email}</strong> within 24 hours.
                                         </p>
-                                        <button onClick={() => { setDone(false); setForm({ name: '', email: '', company: '', subject: SUBJECTS[0], message: '' }); }}
+                                        <button onClick={() => { setDone(false); setForm({ name: '', email: '', company: '', subject: SUBJECTS[0], message: '', website: '' }); }}
                                             style={{ fontSize: 13.5, color: '#E83E8C', background: 'none', border: '1px solid rgba(232,62,140,0.3)', padding: '8px 20px', borderRadius: 8, cursor: 'pointer' }}>
                                             Send another message
                                         </button>
                                     </motion.div>
                                 ) : (
                                     <motion.form key="form" onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+                                        {/* Left empty by people, who cannot see it; bots tend to fill it in */}
+                                        <div aria-hidden="true" style={{ position: 'absolute', left: -10000, width: 1, height: 1, overflow: 'hidden' }}>
+                                            <label>Website<input name="website" tabIndex={-1} autoComplete="off" value={form.website} onChange={set('website')} /></label>
+                                        </div>
                                         <div>
                                             <h2 style={{ fontSize: 18, fontWeight: 700, color: '#fff', margin: '0 0 4px' }}>Send us a message</h2>
                                             <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.35)', margin: 0 }}>We read every message personally.</p>
