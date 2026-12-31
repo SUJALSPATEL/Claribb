@@ -15,7 +15,7 @@ import {
     Mic, MicOff, Lightbulb, Volume2, Telescope,
     Sword, Shuffle, GitCommit
 } from 'lucide-react';
-import type { ChatMessage, AgentOutputs, Session, AgentStatus, MemoryChunk, DeepResearchProgress } from '@/types';
+import type { ChatMessage, ChatPersistence, AgentOutputs, Session, AgentStatus, MemoryChunk, DeepResearchProgress } from '@/types';
 import MemoryFormingToast, { type MemoryFormingEvent } from '@/components/workspace/MemoryFormingToast';
 import ClariBBNoticedPanel, { type ClariBBNotice } from '@/components/workspace/SAGENoticedPanel';
 import ChainOfThought, { type ThinkingStep } from '@/components/workspace/ChainOfThought';
@@ -23,6 +23,10 @@ import SteelManPanel from '@/components/workspace/SteelManPanel';
 import SerendipityPanel from '@/components/workspace/SerendipityPanel';
 import BeliefEvolutionPanel from '@/components/workspace/BeliefEvolutionPanel';
 import TrajectoryPanel from '@/components/workspace/TrajectoryPanel';
+import type { ProjectMetrics } from '@/lib/memory/metrics';
+import { createAutosave, type SaveState } from '@/lib/sessions/autosave';
+import type { SessionMessage } from '@/lib/sessions/persistence';
+import { createVoiceCapture } from '@/lib/voice';
 
 const AGENT_DEFS: AgentStatus[] = [
     { id: 'recall', label: 'Recall', status: 'idle', color: '#6366f1' },
@@ -360,7 +364,7 @@ function MemoryPanel({ projectId, onClose }: { projectId: string; onClose: () =>
     const [addSuccess, setAddSuccess] = useState('');
     const [addError, setAddError] = useState('');
     const [seeding, setSeeding] = useState(false);
-    const [seedDone, setSeedDone] = useState(false);
+    const [seededCount, setSeededCount] = useState<number | null>(null);
     const [urlProgress, setUrlProgress] = useState('');
     const [expandedMemId, setExpandedMemId] = useState<string | null>(null);
 
@@ -383,10 +387,11 @@ function MemoryPanel({ projectId, onClose }: { projectId: string; onClose: () =>
                 body: JSON.stringify({ projectId }),
             });
             const data = await res.json();
-            if (data.success) {
-                setSeedDone(true);
-                refresh();
-            }
+            if (!res.ok) throw new Error(data.error);
+            setSeededCount(data.seeded);
+            refresh();
+        } catch (err) {
+            setAddError(err instanceof Error && err.message ? err.message : 'Failed to load the sample research');
         } finally { setSeeding(false); }
     };
 
@@ -445,7 +450,7 @@ function MemoryPanel({ projectId, onClose }: { projectId: string; onClose: () =>
 
             <div className="p-3 border-b space-y-2" style={{ borderColor: 'var(--border)' }}>
                 {/* Seed button for demo */}
-                {memories.length < 5 && !seedDone && (
+                {memories.length < 5 && seededCount === null && (
                     <button
                         onClick={handleSeed}
                         disabled={seeding}
@@ -456,9 +461,9 @@ function MemoryPanel({ projectId, onClose }: { projectId: string; onClose: () =>
                         {seeding ? 'Loading research history…' : '⚡ Pre-load AI Research Context'}
                     </button>
                 )}
-                {seedDone && (
+                {seededCount !== null && (
                     <div className="flex items-center gap-2 text-[11px] px-2 py-1.5 rounded-lg" style={{ background: 'rgba(16,185,129,0.1)', color: '#6ee7b7' }}>
-                        <CheckCircle2 className="w-3.5 h-3.5" /> 15 research memories loaded successfully
+                        <CheckCircle2 className="w-3.5 h-3.5" /> {seededCount} research memories loaded
                     </div>
                 )}
 
@@ -518,7 +523,7 @@ function MemoryPanel({ projectId, onClose }: { projectId: string; onClose: () =>
                     <div className="text-center py-8">
                         <Database className="w-8 h-8 mx-auto mb-2 opacity-30" style={{ color: 'var(--text-muted)' }} />
                         <p className="text-xs" style={{ color: 'var(--text-muted)' }}>No memories yet.</p>
-                        <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>Click "Pre-load AI Research Context" above for a demo.</p>
+                        <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>Click &ldquo;Pre-load AI Research Context&rdquo; above for a demo.</p>
                     </div>
                 ) : memories.map(m => {
                     const src = (m as MemoryChunk & { source_type: string }).source_type || 'chat';
@@ -602,7 +607,11 @@ export default function WorkspacePage() {
     // ── Killer Feature State ─────────────────────────────────────
     const [toastEvent, setToastEvent] = useState<MemoryFormingEvent | null>(null);
     const [sageNotices, setSageNotices] = useState<ClariBBNotice[]>([]);
-    const [depthScore, setDepthScore] = useState(0);
+    const [metrics, setMetrics] = useState<ProjectMetrics | null>(null);
+    const depthScore = metrics?.depthScore ?? 0;
+    // Shown above the composer: failed requests, and conversation that is not stored yet
+    const [notice, setNotice] = useState('');
+    const [saveState, setSaveState] = useState<SaveState>('saved');
     const [memoryPreview, setMemoryPreview] = useState<{ count: number; confidence: number } | null>(null);
     const memoryPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     // Chain of Thought
@@ -615,6 +624,7 @@ export default function WorkspacePage() {
     const [drRunning, setDrRunning] = useState(false);
     const [drProgress, setDrProgress] = useState<DeepResearchProgress | null>(null);
     const [drResult, setDrResult] = useState<DeepResearchProgress | null>(null);
+    const [drError, setDrError] = useState('');
 
     // Research Brief state
     const [showBrief, setShowBrief] = useState(false);
@@ -628,10 +638,12 @@ export default function WorkspacePage() {
     const [speakResponses, setSpeakResponses] = useState(false);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const recognitionRef = useRef<any>(null);
+    const voiceCaptureRef = useRef<ReturnType<typeof createVoiceCapture> | null>(null);
 
     // Hypothesis Engine state
     const [showHypotheses, setShowHypotheses] = useState(false);
     const [hypothesesLoading, setHypothesesLoading] = useState(false);
+    const [hypothesesError, setHypothesesError] = useState('');
     type Hypothesis = { id: number; title: string; hypothesis: string; basis: string; confidence: 'low' | 'medium' | 'high'; counterfactual: string; researchQuery: string; type: string };
     const [hypotheses, setHypotheses] = useState<Hypothesis[]>([]);
     const [hypothesisMeta, setHypothesisMeta] = useState<{ concepts: number; contradictions: number; clusters: number } | null>(null);
@@ -639,6 +651,8 @@ export default function WorkspacePage() {
     const chatEndRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const abortRef = useRef<AbortController | null>(null);
+    const sendingRef = useRef(false);
+    const autosaveRef = useRef<ReturnType<typeof createAutosave> | null>(null);
     const agentTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
     // Detect SpeechRecognition only on client after mount (avoids SSR hydration mismatch)
@@ -648,27 +662,63 @@ export default function WorkspacePage() {
 
     useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
 
+    // Open the workspace: resume the unfinished session, if any, with its conversation
+    const openSession = useCallback(async (): Promise<Session> => {
+        const res = await fetch('/api/sessions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ projectId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+
+        const stored = data.messages as SessionMessage[];
+        setSession(data.session);
+        setMessages(stored.map(m => ({ id: m.id, role: m.role, content: m.content, timestamp: new Date(m.created_at ?? Date.now()) })));
+        setSessionHistory(stored.map(({ role, content }) => ({ role, content })));
+        return data.session;
+    }, [projectId]);
+
     useEffect(() => {
         const init = async () => {
-            const res = await fetch('/api/projects');
-            const data = await res.json();
+            const [projectsRes] = await Promise.all([fetch('/api/projects'), openSession()]);
+            const data = await projectsRes.json();
             const project = data.projects?.find((p: { id: string; name: string }) => p.id === projectId);
             if (project) setProjectName(project.name);
-
-            const sRes = await fetch('/api/sessions', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ projectId }),
-            });
-            const sData = await sRes.json();
-            if (sData.session) setSession(sData.session);
 
             const pastRes = await fetch(`/api/sessions?projectId=${projectId}`);
             const pastData = await pastRes.json();
             setSessions(pastData.sessions || []);
         };
-        init();
-    }, [projectId]);
+        init().catch(err => {
+            console.error('[workspace] init', err);
+            setNotice('This workspace could not be loaded completely. Reload the page to try again.');
+        });
+    }, [projectId, openSession]);
+
+    // The chat request stores both sides of the conversation. This covers an answer it
+    // reported as unsaved, retrying in the background.
+    const sessionId = session?.id;
+    useEffect(() => {
+        if (!sessionId) return;
+        const autosave = createAutosave(async unsaved => {
+            const res = await fetch('/api/sessions', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId, projectId, messages: unsaved }),
+                keepalive: true,
+            });
+            if (!res.ok) throw new Error(`Save failed with status ${res.status}`);
+        }, setSaveState);
+        autosaveRef.current = autosave;
+        const flushWhenHidden = () => { if (document.visibilityState === 'hidden') void autosave.flush(); };
+        document.addEventListener('visibilitychange', flushWhenHidden);
+        return () => {
+            document.removeEventListener('visibilitychange', flushWhenHidden);
+            void autosave.flush();
+            autosave.dispose();
+        };
+    }, [sessionId, projectId]);
 
     const startAgentCycle = useCallback(() => {
         setAgentIndex(0);
@@ -700,7 +750,7 @@ export default function WorkspacePage() {
             try {
                 const res = await fetch(`/api/memory?projectId=${projectId}&query=${encodeURIComponent(val.slice(0, 120))}&limit=6`);
                 const data = await res.json();
-                const mems = data.memories || [];
+                const mems = data.memories || []; // empty when the search is unavailable
                 if (mems.length > 0) {
                     const avgConf = mems.reduce((s: number, m: { similarity?: number }) => s + (m.similarity ?? 0), 0) / mems.length;
                     setMemoryPreview({ count: mems.length, confidence: avgConf });
@@ -720,17 +770,13 @@ export default function WorkspacePage() {
         }]);
     }, []);
 
-    // ── Fetch depth score ─────────────────────────────────────────
-    const refreshDepthScore = useCallback(async () => {
+    // ── Project metrics (counted on the server) ──────────────────
+    const refreshMetrics = useCallback(async () => {
         try {
-            const res = await fetch(`/api/memory?projectId=${projectId}&limit=1`);
-            const data = await res.json();
-            const count = data.total ?? (data.memories?.length ?? 0);
-            // Rough local score: scale memory count to 0-100
-            const localScore = Math.min(Math.round(count * 3.5 + sessions.length * 5), 100);
-            setDepthScore(localScore);
-        } catch { /* silent */ }
-    }, [projectId, sessions.length]);
+            const res = await fetch(`/api/projects/metrics?projectId=${projectId}`);
+            if (res.ok) setMetrics((await res.json()).metrics);
+        } catch { /* keep showing the last known values */ }
+    }, [projectId]);
 
     // Load session messages for history viewer
     const loadSessionHistory = useCallback(async (s: Session) => {
@@ -738,7 +784,7 @@ export default function WorkspacePage() {
         setViewingMessages([]);
         setLoadingHistory(true);
         try {
-            const res = await fetch(`/api/sessions?sessionId=${s.id}`);
+            const res = await fetch(`/api/sessions?projectId=${projectId}&sessionId=${s.id}`);
             const data = await res.json();
             setViewingMessages(data.messages || []);
         } catch {
@@ -746,14 +792,29 @@ export default function WorkspacePage() {
         } finally {
             setLoadingHistory(false);
         }
-    }, []);
+    }, [projectId]);
 
-    useEffect(() => { refreshDepthScore(); }, [refreshDepthScore]);
+    useEffect(() => { refreshMetrics(); }, [refreshMetrics]);
 
-    const sendMessage = useCallback(async () => {
-        const text = input.trim();
-        if (!text || streaming) return;
+    const speakText = useCallback((text: string) => {
+        if (!speakResponses || !window.speechSynthesis) return;
+        window.speechSynthesis.cancel();
+        const cleaned = text.replace(/[#*`>_~]/g, '').replace(/\[.*?\]/g, '').slice(0, 600);
+        const utt = new SpeechSynthesisUtterance(cleaned);
+        utt.rate = 1.05;
+        utt.pitch = 1;
+        window.speechSynthesis.speak(utt);
+    }, [speakResponses]);
 
+    // `spoken` is the finalised transcript when sending by voice
+    const sendMessage = useCallback(async (spoken?: string) => {
+        const text = (spoken ?? input).trim();
+        if (!text || sendingRef.current) return;
+        sendingRef.current = true;
+        voiceCaptureRef.current?.cancel();
+        recognitionRef.current?.abort();
+
+        setNotice('');
         setInput('');
         setMemoryPreview(null);
         if (textareaRef.current) textareaRef.current.style.height = 'auto';
@@ -762,8 +823,8 @@ export default function WorkspacePage() {
         setThinkingSteps([]);
         setIsThinking(true);
 
-        const userMsg: ChatMessage = { id: Date.now().toString(), role: 'user', content: text, timestamp: new Date() };
-        const assistantMsg: ChatMessage = { id: (Date.now() + 1).toString(), role: 'assistant', content: '', timestamp: new Date(), isStreaming: true };
+        const userMsg: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: text, timestamp: new Date() };
+        const assistantMsg: ChatMessage = { id: crypto.randomUUID(), role: 'assistant', content: '', timestamp: new Date(), isStreaming: true };
 
         setMessages(prev => [...prev, userMsg, assistantMsg]);
         setStreaming(true);
@@ -771,25 +832,35 @@ export default function WorkspacePage() {
 
         const history = [...sessionHistory, { role: 'user' as const, content: text }];
 
+        let fullContent = '';
+        let accepted = false;
         try {
             abortRef.current = new AbortController();
+            const activeSession = session ?? await openSession();
+            setMessages(prev => prev.some(m => m.id === userMsg.id) ? prev : [...prev, userMsg, assistantMsg]);
             const res = await fetch('/api/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ message: text, projectId, sessionId: session?.id, sessionHistory, critiqueMode }),
+                body: JSON.stringify({
+                    message: text, projectId, sessionId: activeSession.id, sessionHistory, critiqueMode,
+                    userMessageId: userMsg.id, assistantMessageId: assistantMsg.id,
+                }),
                 signal: abortRef.current.signal,
             });
 
-            if (!res.ok) throw new Error('Chat request failed');
+            if (!res.ok) {
+                const failure = await res.json().catch(() => null);
+                throw new Error(failure?.error || 'The message could not be sent. Please try again.');
+            }
+            accepted = true;
 
             const reader = res.body!.getReader();
             const decoder = new TextDecoder();
             let buffer = '';
-            let fullContent = '';
             let msgAgentOutputs: AgentOutputs = {};
             let msgMemories: MemoryChunk[] = [];
             let streamError = '';
-            const startTs = Date.now();
+            let finished = false;
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -825,16 +896,26 @@ export default function WorkspacePage() {
                             setMessages(prev => prev.map(m =>
                                 m.id === assistantMsg.id ? { ...m, isStreaming: false, agentOutputs: msgAgentOutputs, memories: msgMemories } : m
                             ));
-                            setSessionHistory([...history, { role: 'assistant', content: fullContent }]);
+                            finished = true;
                             speakText(fullContent);
+
+                            const persistence = chunk.persistence as ChatPersistence;
+                            const updatedMetrics = chunk.metrics as ProjectMetrics | null;
+                            if (!persistence.conversationSaved) {
+                                autosaveRef.current?.add({
+                                    id: assistantMsg.id, role: 'assistant', content: fullContent,
+                                    created_at: new Date().toISOString(),
+                                });
+                            }
+                            if (updatedMetrics) setMetrics(updatedMetrics);
 
                             // ── 🔥 FIRE MEMORY FORMING TOAST ──
                             const confidence = msgAgentOutputs?.recall?.confidence ?? 0;
                             const memoriesUsed = msgMemories.length;
                             const conflictsFound = msgAgentOutputs?.conflicts?.conflicts?.length ?? 0;
                             setToastEvent({
-                                chunksStored: Math.ceil(fullContent.length / 400),
-                                conceptsAdded: Math.floor(Math.random() * 3) + 2,
+                                chunksStored: persistence.chunksStored,
+                                conceptsAdded: persistence.conceptsAdded,
                                 conflictsFound,
                                 memoriesUsed,
                                 confidence,
@@ -842,7 +923,7 @@ export default function WorkspacePage() {
 
                             // ── 🔥 UPDATE CLARIBB NOTICED PANEL ──
                             if (memoriesUsed >= 5) {
-                                addNotice({ type: 'growing', text: `Your research on this topic now spans ${memoriesUsed} memory fragments across sessions.`, color: '#6ee7b7' });
+                                addNotice({ type: 'growing', text: `This answer drew on ${memoriesUsed} of your research memories.`, color: '#6ee7b7' });
                             }
                             if (conflictsFound > 0) {
                                 const c = msgAgentOutputs.conflicts!.conflicts[0];
@@ -852,12 +933,9 @@ export default function WorkspacePage() {
                                 const conn = msgAgentOutputs.connector!.connections[0];
                                 addNotice({ type: 'connection', text: `New link: "${conn.from}" ↔ "${conn.to}" — ${conn.description?.slice(0, 70) ?? ''}`, color: '#67e8f9' });
                             }
-                            if (messages.length === 1) {
+                            if (typeof persistence.chunksStored === 'number' && persistence.chunksStored > 0 && updatedMetrics?.memories === persistence.chunksStored) {
                                 addNotice({ type: 'milestone', text: 'First memory stored! CLARIBB will get smarter with every question.', color: '#a5b4fc' });
                             }
-
-                            // ── 🔥 INCREMENT DEPTH SCORE ──
-                            setDepthScore(prev => Math.min(prev + Math.floor(Math.random() * 3) + 2, 100));
                         } else if (chunk.type === 'error') {
                             streamError = chunk.message || 'The response pipeline failed';
                         }
@@ -865,19 +943,35 @@ export default function WorkspacePage() {
                 }
             }
             if (streamError) throw new Error(streamError);
+            if (!finished) throw new Error('The connection was interrupted. Reload the page to see the full answer.');
         } catch (err: unknown) {
-            if (err instanceof Error && err.name !== 'AbortError') {
-                setMessages(prev => prev.map(m =>
-                    m.id === assistantMsg.id ? { ...m, content: 'An error occurred. Please try again.', isStreaming: false } : m
-                ));
+            const stopped = err instanceof Error && err.name === 'AbortError';
+            const reason = err instanceof Error && err.message ? err.message : 'An error occurred. Please try again.';
+            if (accepted || stopped) {
+                setMessages(prev => prev.flatMap(m => m.id !== assistantMsg.id ? [m]
+                    : m.content || !stopped ? [{ ...m, content: m.content || reason, isStreaming: false }] : []));
+                if (!stopped && fullContent) setNotice(reason);
+            } else {
+                // Nothing was stored, so give the text back instead of leaving a dead message
+                setMessages(prev => prev.filter(m => m.id !== userMsg.id && m.id !== assistantMsg.id));
+                setInput(text);
+                setNotice(reason);
             }
         } finally {
+            if (accepted) {
+                setSessionHistory(fullContent ? [...history, { role: 'assistant', content: fullContent }] : history);
+            }
+            sendingRef.current = false;
             setStreaming(false);
             setIsThinking(false);
             stopAgentCycle();
             setAgentIndex(0);
         }
-    }, [input, streaming, projectId, session, sessionHistory, critiqueMode, startAgentCycle, stopAgentCycle, messages.length, addNotice]);
+    }, [input, projectId, session, openSession, sessionHistory, critiqueMode, startAgentCycle, stopAgentCycle, addNotice, speakText]);
+
+    // Voice recognition outlives the render that started it, so it calls the latest version
+    const sendMessageRef = useRef(sendMessage);
+    useEffect(() => { sendMessageRef.current = sendMessage; }, [sendMessage]);
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
@@ -886,14 +980,21 @@ export default function WorkspacePage() {
     const handleEndSession = async () => {
         if (!session || sessionHistory.length === 0) return;
         setEndingSession(true);
+        setNotice('');
         try {
+            if (autosaveRef.current && !await autosaveRef.current.flush()) {
+                throw new Error('Some messages are not saved yet, so the session was not ended. Please try again.');
+            }
             const res = await fetch('/api/sessions', {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId: session.id, projectId, conversationHistory: sessionHistory }),
+                body: JSON.stringify({ sessionId: session.id, projectId }),
             });
             const data = await res.json();
-            if (data.success) router.push('/dashboard');
+            if (!res.ok) throw new Error(data.error);
+            router.push('/dashboard');
+        } catch (err) {
+            setNotice(err instanceof Error && err.message ? err.message : 'Failed to end the session. Please try again.');
         } finally { setEndingSession(false); }
     };
 
@@ -906,12 +1007,17 @@ export default function WorkspacePage() {
         setDrRunning(true);
         setDrProgress(null);
         setDrResult(null);
+        setDrError('');
         try {
+            let completed = false;
+            // The session cookie identifies the user; the API checks project ownership itself
             const res = await fetch('/api/deep-research', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ query: drQuery, projectId }),
             });
+            if (res.status === 401) throw new Error('Your sign-in has expired. Sign in again to run Deep Research.');
+            if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || 'Deep research failed');
             const reader = res.body!.getReader();
             const decoder = new TextDecoder();
             let buffer = '';
@@ -923,15 +1029,21 @@ export default function WorkspacePage() {
                 buffer = lines.pop() || '';
                 for (const line of lines) {
                     if (!line.startsWith('data: ')) continue;
-                    try {
-                        const chunk = JSON.parse(line.slice(6)) as DeepResearchProgress;
-                        if (chunk.type === 'status') setDrProgress(chunk);
-                        if (chunk.type === 'complete') { setDrResult(chunk); setDrProgress(null); }
-                    } catch { /* skip */ }
+                    const chunk = JSON.parse(line.slice(6)) as DeepResearchProgress;
+                    if (chunk.type === 'status') setDrProgress(chunk);
+                    if (chunk.type === 'error') throw new Error(chunk.message);
+                    if (chunk.type === 'complete') { completed = true; setDrResult(chunk); }
                 }
             }
-        } catch (err) { console.error(err); }
-        finally { setDrRunning(false); }
+            if (!completed) throw new Error('The connection was interrupted before the research finished.');
+            refreshMetrics();
+        } catch (err) {
+            console.error('[deep-research]', err);
+            setDrError(err instanceof Error && err.message ? err.message : 'Deep research failed');
+        } finally {
+            setDrProgress(null);
+            setDrRunning(false);
+        }
     };
 
     const generateBrief = async () => {
@@ -968,7 +1080,7 @@ export default function WorkspacePage() {
 
     // ── Voice Mode ──────────────────────────────────────────
     const startVoice = () => {
-        if (!voiceSupported) return;
+        if (!voiceSupported || voiceActive || sendingRef.current) return;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const SR = ((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition) as new () => any;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -977,22 +1089,16 @@ export default function WorkspacePage() {
         recognition.continuous = false;
         recognition.interimResults = true;
 
+        const capture = createVoiceCapture({
+            onTranscript: setInput,
+            onSubmit: transcript => sendMessageRef.current(transcript),
+        });
+        voiceCaptureRef.current = capture;
+
         recognition.onstart = () => setVoiceActive(true);
-        recognition.onend = () => setVoiceActive(false);
+        recognition.onend = () => { setVoiceActive(false); capture.onEnd(); };
         recognition.onerror = () => setVoiceActive(false);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        recognition.onresult = (event: any) => {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const transcript = Array.from(event.results as any[])
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                .map((r: any) => r[0].transcript)
-                .join('');
-            setInput(transcript);
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            if ((event.results as any)[event.results.length - 1].isFinal) {
-                setTimeout(() => sendMessage(), 300);
-            }
-        };
+        recognition.onresult = (event: { results: Parameters<typeof capture.onResults>[0] }) => capture.onResults(event.results);
 
         recognitionRef.current = recognition;
         recognition.start();
@@ -1003,21 +1109,12 @@ export default function WorkspacePage() {
         setVoiceActive(false);
     };
 
-    const speakText = (text: string) => {
-        if (!speakResponses || !window.speechSynthesis) return;
-        window.speechSynthesis.cancel();
-        const cleaned = text.replace(/[#*`>_~]/g, '').replace(/\[.*?\]/g, '').slice(0, 600);
-        const utt = new SpeechSynthesisUtterance(cleaned);
-        utt.rate = 1.05;
-        utt.pitch = 1;
-        window.speechSynthesis.speak(utt);
-    };
-
     // ── Hypothesis Engine ──────────────────────────────────
     const generateHypotheses = async () => {
         setHypothesesLoading(true);
         setHypotheses([]);
         setHypothesisMeta(null);
+        setHypothesesError('');
         try {
             const res = await fetch('/api/hypotheses', {
                 method: 'POST',
@@ -1025,9 +1122,10 @@ export default function WorkspacePage() {
                 body: JSON.stringify({ projectId }),
             });
             const data = await res.json();
-            if (data.hypotheses) { setHypotheses(data.hypotheses); setHypothesisMeta(data.meta); }
-            else setHypotheses([]);
-        } catch { setHypotheses([]); }
+            if (!res.ok) throw new Error(data.error);
+            setHypotheses(data.hypotheses);
+            setHypothesisMeta(data.meta);
+        } catch (err) { setHypothesesError(err instanceof Error && err.message ? err.message : 'Failed to generate hypotheses'); }
         finally { setHypothesesLoading(false); }
     };
 
@@ -1083,7 +1181,8 @@ export default function WorkspacePage() {
 
                     <div className="mx-1 mb-2 p-3 rounded-xl" style={{ background: 'rgba(167,139,212,0.05)', border: '1px solid rgba(167,139,212,0.12)' }}>
                         <div className="flex items-center justify-between mb-1.5">
-                            <span className="text-[9px] font-bold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.25)' }}>Depth</span>
+                            <span className="text-[9px] font-bold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.25)' }}
+                                title="0–100, from this project's memories, completed sessions, concepts and resolved questions">Depth</span>
                             <motion.span key={depthScore} initial={{ scale: 1.4, color: '#E83E8C' }} animate={{ scale: 1, color: '#A78BD4' }} transition={{ duration: 0.4 }} className="text-sm font-black" style={{ fontVariantNumeric: 'tabular-nums' }}>{depthScore}</motion.span>
                         </div>
                         <div className="h-0.5 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.05)' }}>
@@ -1315,6 +1414,16 @@ export default function WorkspacePage() {
 
                     {/* Input */}
                     <div className="shrink-0 px-5 pb-5 pt-3" style={{ background: 'var(--bg-primary)' }}>
+                        {(notice || saveState === 'failed') && (
+                            <div role="alert" className="mb-3 flex items-center gap-2 px-3 py-2 rounded-xl text-xs"
+                                style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: '#fca5a5' }}>
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                <span className="flex-1">{notice || 'The last answer is not saved yet. Keep this page open.'}</span>
+                                {saveState === 'failed' && (
+                                    <button onClick={() => autosaveRef.current?.flush()} className="font-semibold underline">Save again</button>
+                                )}
+                            </div>
+                        )}
                         <div className="relative flex items-end gap-2 px-4 py-3 rounded-2xl" style={{
                             background: 'rgba(15,15,18,0.9)',
                             border: streaming ? '1px solid rgba(232,62,140,0.5)' : '1px solid rgba(232,62,140,0.22)',
@@ -1355,6 +1464,7 @@ export default function WorkspacePage() {
                                 {voiceSupported && (
                                     <button
                                         onClick={voiceActive ? stopVoice : startVoice}
+                                        disabled={streaming}
                                         className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${voiceActive ? 'animate-pulse' : 'hover:scale-105'}`}
                                         style={voiceActive
                                             ? { background: 'rgba(232,62,140,0.2)', border: '1px solid rgba(232,62,140,0.5)', color: '#E83E8C' }
@@ -1372,7 +1482,7 @@ export default function WorkspacePage() {
                                         <StopCircle className="w-3.5 h-3.5" />
                                     </button>
                                 ) : (
-                                    <button onClick={sendMessage} disabled={!input.trim()}
+                                    <button onClick={() => sendMessage()} disabled={!input.trim()}
                                         className="w-7 h-7 rounded-lg flex items-center justify-center transition-all hover:scale-110 disabled:opacity-25"
                                         style={{
                                             background: input.trim() ? 'rgba(232,62,140,0.15)' : 'transparent',
@@ -1487,8 +1597,8 @@ export default function WorkspacePage() {
                         >
                             <ClariBBNoticedPanel
                                 notices={sageNotices}
-                                memoryCount={messages.filter(m => m.role === 'assistant').length * 3}
-                                sessionCount={sessions.length}
+                                memoryCount={metrics?.memories ?? 0}
+                                sessionCount={metrics?.completedSessions ?? 0}
                                 depthScore={depthScore}
                             />
                         </motion.div>
@@ -1564,6 +1674,8 @@ export default function WorkspacePage() {
                                                     </div>
                                                 )}
 
+                                                {drError && <p role="alert" className="text-xs" style={{ color: '#fca5a5' }}>{drError}</p>}
+
                                                 <button onClick={runDeepResearch} disabled={drRunning || !drQuery.trim()}
                                                     className="w-full py-3 rounded-xl text-sm font-bold text-white transition-all hover:scale-[1.02] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100"
                                                     style={{ background: 'linear-gradient(135deg, #a855f7, #6366f1)', boxShadow: '0 0 24px rgba(168,85,247,0.3)' }}
@@ -1579,6 +1691,7 @@ export default function WorkspacePage() {
                                                     <CheckCircle2 className="w-4 h-4" style={{ color: '#10b981' }} />
                                                     <span className="text-sm font-medium" style={{ color: '#10b981' }}>
                                                         Research complete · {drResult.memoriesStored} new memories stored
+                                                        {drResult.memoriesFailed ? ` · ${drResult.memoriesFailed} could not be saved` : ''}
                                                     </span>
                                                 </div>
                                                 {drResult.sources && drResult.sources.length > 0 && (
@@ -1742,7 +1855,7 @@ export default function WorkspacePage() {
                                             </div>
                                         ) : hypotheses.length === 0 ? (
                                             <div className="text-center py-16">
-                                                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Not enough research data yet. Chat with CLARIBB and build up your knowledge graph first.</p>
+                                                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>{hypothesesError || 'Not enough research data yet. Chat with CLARIBB and build up your knowledge graph first.'}</p>
                                             </div>
                                         ) : hypotheses.map((h, i) => {
                                             const typeColors: Record<string, string> = { tension: '#ef4444', gap: '#f59e0b', bridge: '#06b6d4', extension: '#10b981', prediction: '#a855f7' };
@@ -1844,7 +1957,7 @@ export default function WorkspacePage() {
                                     ) : viewingMessages.length === 0 ? (
                                         <div style={{ textAlign: 'center', paddingTop: '2rem', color: 'rgba(255,255,255,0.2)', fontSize: '0.82rem' }}>
                                             No messages saved for this session.<br />
-                                            <span style={{ fontSize: '0.72rem' }}>Messages are saved when you click &quot;End &amp; Summarize&quot;.</span>
+                                            <span style={{ fontSize: '0.72rem' }}>Nothing was asked in it, or it is from before conversations were saved automatically.</span>
                                         </div>
                                     ) : (
                                         viewingMessages.map(msg => (

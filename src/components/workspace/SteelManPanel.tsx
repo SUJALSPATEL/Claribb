@@ -137,7 +137,7 @@ export default function SteelManPanel({ projectId, onClose }: Props) {
                                     <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: '#f87171' }}>The Steel Argument</span>
                                 </div>
                                 <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-                                    "{result.steelman}"
+                                    &ldquo;{result.steelman}&rdquo;
                                 </p>
                             </div>
 
@@ -156,7 +156,7 @@ export default function SteelManPanel({ projectId, onClose }: Props) {
                                     <HelpCircle className="w-3 h-3" style={{ color: '#a5b4fc' }} />
                                     <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: '#a5b4fc' }}>You Must Answer</span>
                                 </div>
-                                <p className="text-[11px] font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>"{result.pivot_question}"</p>
+                                <p className="text-[11px] font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>&ldquo;{result.pivot_question}&rdquo;</p>
                             </div>
 
                             {/* Required Evidence */}

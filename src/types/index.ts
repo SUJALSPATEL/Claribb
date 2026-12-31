@@ -113,6 +113,13 @@ export interface ConflictOutput {
   conflicts: ConflictResult[];
 }
 
+/** What the chat route actually stored for an answer. 'off' means disabled in Settings. */
+export interface ChatPersistence {
+  conversationSaved: boolean;
+  chunksStored: number | 'off' | 'failed';
+  conceptsAdded: number | 'off' | 'failed';
+}
+
 export interface DeepResearchProgress {
   type: 'status' | 'complete' | 'error';
   message?: string;
@@ -122,6 +129,8 @@ export interface DeepResearchProgress {
   sources?: Array<{ title: string; url: string; snippet: string }>;
   synthesis?: string;
   memoriesStored?: number;
+  /** Pages that were read but could not be stored. */
+  memoriesFailed?: number;
 }
 
 export interface Concept {

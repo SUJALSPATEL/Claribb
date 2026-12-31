@@ -113,7 +113,7 @@ export default function BeliefEvolutionPanel({ projectId, onClose }: Props) {
                                     <TrendingUp className="w-8 h-8 mx-auto mb-2 opacity-20" style={{ color: 'var(--text-muted)' }} />
                                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{data.message}</p>
                                     <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>
-                                        Complete more research sessions and end them with "End & Summarize" to track evolution.
+                                        Complete more research sessions and end them with &ldquo;End &amp; Summarize&rdquo; to track evolution.
                                     </p>
                                 </div>
                             )}

@@ -3,10 +3,11 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Database, GitBranch, CheckCircle2, Brain } from 'lucide-react';
+import type { ChatPersistence } from '@/types';
 
 export interface MemoryFormingEvent {
-    chunksStored: number;
-    conceptsAdded: number;
+    chunksStored: ChatPersistence['chunksStored'];
+    conceptsAdded: ChatPersistence['conceptsAdded'];
     conflictsFound: number;
     memoriesUsed: number;
     confidence: number;
@@ -52,7 +53,7 @@ export default function MemoryFormingToast({ event }: Props) {
                         >
                             <Brain className="w-3.5 h-3.5 text-white" />
                         </motion.div>
-                        <span className="text-xs font-semibold" style={{ color: '#a5b4fc' }}>CLARIBB is learning</span>
+                        <span className="text-xs font-semibold" style={{ color: '#a5b4fc' }}>Memory update</span>
                         <motion.div
                             animate={{ opacity: [1, 0.3, 1] }}
                             transition={{ duration: 1, repeat: 3 }}
@@ -72,7 +73,9 @@ export default function MemoryFormingToast({ event }: Props) {
                         >
                             <Database className="w-3 h-3 shrink-0" style={{ color: '#a5b4fc' }} />
                             <span>
-                                <span className="font-semibold" style={{ color: '#a5b4fc' }}>{event.chunksStored} chunks</span> embedded into memory
+                                {event.chunksStored === 'off' ? 'Saving answers to memory is off'
+                                    : event.chunksStored === 'failed' ? 'This answer could not be added to memory'
+                                    : <><span className="font-semibold" style={{ color: '#a5b4fc' }}>{event.chunksStored} {event.chunksStored === 1 ? 'chunk' : 'chunks'}</span> added to memory</>}
                             </span>
                         </motion.div>
 
@@ -85,7 +88,9 @@ export default function MemoryFormingToast({ event }: Props) {
                         >
                             <GitBranch className="w-3 h-3 shrink-0" style={{ color: '#6ee7b7' }} />
                             <span>
-                                Knowledge graph <span className="font-semibold" style={{ color: '#6ee7b7' }}>updated</span>
+                                {event.conceptsAdded === 'off' ? 'Concept extraction is off'
+                                    : event.conceptsAdded === 'failed' ? 'Knowledge graph could not be updated'
+                                    : <><span className="font-semibold" style={{ color: '#6ee7b7' }}>{event.conceptsAdded}</span> new {event.conceptsAdded === 1 ? 'concept' : 'concepts'} in the knowledge graph</>}
                             </span>
                         </motion.div>
 

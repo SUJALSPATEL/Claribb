@@ -160,7 +160,7 @@ export default function TrajectoryPanel({ projectId, onClose }: Props) {
                                     {data.next_questions?.length > 0 && (
                                         <div className="space-y-2">
                                             <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                                                🔮 CLARIBB Predicts You'll Ask
+                                                🔮 CLARIBB Predicts You&apos;ll Ask
                                             </div>
                                             {data.next_questions.map((q, i) => (
                                                 <motion.div
@@ -178,7 +178,7 @@ export default function TrajectoryPanel({ projectId, onClose }: Props) {
                                                         </span>
                                                         <div className="flex-1">
                                                             <p className="text-[11px] font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
-                                                                "{q.question}"
+                                                                &ldquo;{q.question}&rdquo;
                                                             </p>
                                                             <div className="flex items-center gap-2 mt-1">
                                                                 <div className="flex-1 h-1 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.06)' }}>
@@ -245,7 +245,7 @@ export default function TrajectoryPanel({ projectId, onClose }: Props) {
                                     {data.final_position_prediction && (
                                         <div className="p-3 rounded-xl" style={{ background: 'rgba(168,85,247,0.05)', border: '1px solid rgba(168,85,247,0.2)' }}>
                                             <div className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color: '#c084fc' }}>
-                                                🎯 Where You'll Land
+                                                🎯 Where You&apos;ll Land
                                             </div>
                                             <p className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
                                                 {data.final_position_prediction}
