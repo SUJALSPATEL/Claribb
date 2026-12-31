@@ -1,12 +1,13 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
-import { openai } from '@/lib/openai';
+import { NextRequest } from 'next/server';
+import { ApiError, errorResponse, publicMessage, readJson, requireText } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
 import { storeMemory } from '@/lib/memory/store';
+import { openai } from '@/lib/openai';
+import { searchDuckDuckGo } from '@/lib/search/duckduckgo';
+import { limitDeepResearch } from '@/lib/security/rate-limit';
 
-const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 // Fetch page content via Jina Reader (free, no auth needed)
 async function fetchPageContent(url: string): Promise<string> {
@@ -25,64 +26,34 @@ async function fetchPageContent(url: string): Promise<string> {
     }
 }
 
-// Search DuckDuckGo and return top results
-async function searchDDG(query: string): Promise<Array<{ title: string; url: string; snippet: string }>> {
-    try {
-        const res = await fetch(
-            `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=us-en`,
-            {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                },
-                signal: AbortSignal.timeout(8000),
-            }
-        );
-        if (!res.ok) return [];
-        const html = await res.text();
-
-        const results: Array<{ title: string; url: string; snippet: string }> = [];
-        const linkRegex = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi;
-        const snippetRegex = /<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([^<]+)<\/a>/gi;
-
-        const links: Array<{ url: string; title: string }> = [];
-        let m;
-        while ((m = linkRegex.exec(html)) !== null) {
-            const url = m[1].startsWith('/') ? `https://duckduckgo.com${m[1]}` : m[1];
-            if (url && !url.includes('duckduckgo.com/y.js')) {
-                links.push({ url, title: m[2].trim() });
-            }
-        }
-        const snippets: string[] = [];
-        while ((m = snippetRegex.exec(html)) !== null) {
-            snippets.push(m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim());
-        }
-        for (let i = 0; i < Math.min(links.length, 3); i++) {
-            results.push({ title: links[i].title, url: links[i].url, snippet: snippets[i] || '' });
-        }
-        return results;
-    } catch {
+async function search(query: string) {
+    return searchDuckDuckGo(query, 3).catch(error => {
+        console.warn('[deep-research] search failed:', error);
         return [];
-    }
+    });
 }
 
 export async function POST(req: NextRequest) {
-    const { query, projectId } = await req.json();
-    if (!query || !projectId) {
-        return NextResponse.json({ error: 'Missing query or projectId' }, { status: 400 });
+    try {
+        const user = await requireUser(req);
+        const body = await readJson(req);
+        const query = requireText(body.query, 'query', 500);
+        const project = await requireProject(user.id, body.projectId);
+        await limitDeepResearch(user.id);
+        return research(query, project.id, user.id);
+    } catch (error) {
+        return errorResponse(error, 'deep-research', 'Deep research failed');
     }
+}
 
-    // Get user
-    const { data: { user } } = await supabase.auth.getUser(
-        req.headers.get('authorization')?.replace('Bearer ', '') || ''
-    );
-    const userId = user?.id || 'demo-user';
-
+function research(query: string, projectId: string, userId: string): Response {
     // Create a streaming response
     const encoder = new TextEncoder();
+    let connected = true;
     const stream = new ReadableStream({
         async start(controller) {
             const send = (data: object) => {
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+                if (connected) controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
             };
 
             try {
@@ -90,7 +61,6 @@ export async function POST(req: NextRequest) {
 
                 // Step 1 — Generate 3 different search angles using LLM
                 const anglesRes = await openai.chat.completions.create({
-                    model: 'llama-3.3-70b-versatile',
                     messages: [{
                         role: 'user',
                         content: `Generate 3 distinct search queries to deeply research: "${query}"
@@ -98,24 +68,29 @@ Each should target a different angle (e.g., technical overview, recent papers/de
 Return JSON only: {"queries": ["query1", "query2", "query3"]}`,
                     }],
                     response_format: { type: 'json_object' },
-                    max_tokens: 200,
+                    max_tokens: 500,
                     temperature: 0.7,
                 });
 
                 let searchQueries: string[] = [query];
                 try {
                     const parsed = JSON.parse(anglesRes.choices[0].message.content || '{}');
-                    searchQueries = parsed.queries?.slice(0, 3) || [query];
+                    searchQueries = (Array.isArray(parsed.queries) ? parsed.queries : [])
+                        .filter((q: unknown): q is string => typeof q === 'string' && q.trim() !== '').slice(0, 3);
+                    if (searchQueries.length === 0) searchQueries = [query];
                 } catch { /* use default */ }
 
                 send({ type: 'status', message: `Searching ${searchQueries.length} angles in parallel…`, step: 2, total: 5, queries: searchQueries });
 
                 // Step 2 — Run all 3 searches in parallel
-                const searchResults = await Promise.all(searchQueries.map(q => searchDDG(q)));
+                const searchResults = await Promise.all(searchQueries.map(search));
                 const allSources = searchResults.flat();
                 const uniqueSources = allSources.filter((s, i, arr) =>
                     arr.findIndex(x => x.url === s.url) === i
                 ).slice(0, 6);
+
+                // Without sources the model would invent a report from its own memory
+                if (uniqueSources.length === 0) throw new ApiError(502, 'Web search returned no results, so there is nothing to research from. Please try again later or rephrase the topic.');
 
                 send({
                     type: 'status',
@@ -138,35 +113,26 @@ Return JSON only: {"queries": ["query1", "query2", "query3"]}`,
                 send({ type: 'status', message: `Read ${richSources.length} pages — extracting insights…`, step: 4, total: 5 });
 
                 // Step 4 — Store each fetched page as a memory
-                const storedMemories: string[] = [];
-                await Promise.all(richSources.map(async (source) => {
-                    try {
-                        const chunk = source.content.slice(0, 1500);
-                        await storeMemory({
-                            content: chunk,
-                            sourceType: 'url',
-                            sourceLabel: source.title || source.url,
-                            projectId,
-                            userId,
-                            metadata: {
-                                url: source.url,
-                                deep_research_query: query,
-                                auto_discovered: true,
-                            },
-                        });
-                        storedMemories.push(source.title);
-                    } catch { /* skip if store fails */ }
-                }));
+                const stored = await Promise.allSettled(richSources.map(source => storeMemory({
+                    content: source.content.slice(0, 1500),
+                    sourceType: 'url',
+                    sourceLabel: source.title || source.url,
+                    projectId,
+                    userId,
+                    metadata: { url: source.url, deep_research_query: query, auto_discovered: true },
+                })));
+                const failures = stored.filter(result => result.status === 'rejected');
+                for (const failure of failures) console.error('[deep-research] not stored:', failure.reason);
 
                 send({ type: 'status', message: 'Synthesizing findings…', step: 5, total: 5 });
 
                 // Step 5 — Synthesize everything into a structured insight
-                const allContext = richSources.map(s =>
-                    `[${s.title}]\n${s.content.slice(0, 600)}`
+                const allContext = (richSources.length > 0
+                    ? richSources.map(s => `[${s.title}]\n${s.content.slice(0, 600)}`)
+                    : uniqueSources.map(s => `[${s.title}] (search snippet only)\n${s.snippet}`)
                 ).join('\n\n---\n\n');
 
                 const synthesisRes = await openai.chat.completions.create({
-                    model: 'llama-3.3-70b-versatile',
                     messages: [
                         {
                             role: 'system',
@@ -177,7 +143,7 @@ Return JSON only: {"queries": ["query1", "query2", "query3"]}`,
                             content: `Research topic: "${query}"
 
 Web content gathered:
-${allContext || 'Limited content retrieved.'}
+${allContext}
 
 Write a structured research synthesis with these sections:
 ## Key Findings
@@ -195,24 +161,30 @@ Write a structured research synthesis with these sections:
 Keep it dense and research-grade.`,
                         },
                     ],
-                    max_tokens: 800,
+                    max_tokens: 1500,
                     temperature: 0.6,
                 });
 
-                const synthesis = synthesisRes.choices[0]?.message?.content || 'Unable to synthesize.';
+                const synthesis = synthesisRes.choices[0]?.message?.content;
+                if (!synthesis) throw new ApiError(502, 'The findings could not be summarised. Please try again.');
 
                 send({
                     type: 'complete',
                     synthesis,
                     sources: uniqueSources,
-                    memoriesStored: storedMemories.length,
+                    memoriesStored: stored.length - failures.length,
+                    memoriesFailed: failures.length,
                     queries: searchQueries,
                 });
             } catch (err) {
-                send({ type: 'error', message: err instanceof Error ? err.message : 'Deep research failed' });
+                console.error('[deep-research]', err);
+                send({ type: 'error', message: publicMessage(err, 'Deep research failed') });
             } finally {
-                controller.close();
+                if (connected) controller.close();
             }
+        },
+        cancel() {
+            connected = false;
         },
     });
 

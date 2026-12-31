@@ -1,47 +1,49 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { errorResponse, readJson } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
 import { openai } from '@/lib/openai';
+import { limitAi } from '@/lib/security/rate-limit';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
 
-const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
     try {
-        const { projectId } = await req.json();
-        if (!projectId) return NextResponse.json({ error: 'Missing projectId' }, { status: 400 });
+        const user = await requireUser(req);
+        const project = await requireProject(user.id, (await readJson(req)).projectId);
+        await limitAi(user.id);
+        const supabase = createAdminSupabaseClient();
 
         // Fetch memories
-        const { data: memories } = await supabase
+        const { data: memories, error: memoriesError } = await supabase
             .from('memory_chunks')
             .select('content, source_type, source_label, importance_score, created_at')
-            .eq('project_id', projectId)
+            .eq('project_id', project.id)
+            .eq('user_id', user.id)
             .order('importance_score', { ascending: false })
             .limit(40);
 
         // Fetch concepts
-        const { data: concepts } = await supabase
+        const { data: concepts, error: conceptsError } = await supabase
             .from('concepts')
             .select('label, cluster, weight')
-            .eq('project_id', projectId)
+            .eq('project_id', project.id)
+            .eq('user_id', user.id)
             .order('weight', { ascending: false })
             .limit(20);
 
         // Fetch sessions
-        const { data: sessions } = await supabase
+        const { data: sessions, error: sessionsError } = await supabase
             .from('sessions')
             .select('title, summary, open_questions, created_at')
-            .eq('project_id', projectId)
+            .eq('project_id', project.id)
+            .eq('user_id', user.id)
             .order('created_at', { ascending: false })
             .limit(10);
 
-        // Fetch project info
-        const { data: project } = await supabase
-            .from('projects')
-            .select('name, description')
-            .eq('id', projectId)
-            .single();
+        const loadError = memoriesError ?? conceptsError ?? sessionsError;
+        if (loadError) throw new Error(loadError.message);
 
         if (!memories?.length) {
             return NextResponse.json({
@@ -68,10 +70,10 @@ export async function POST(req: NextRequest) {
             .filter(Boolean)
             .slice(0, 8);
 
-        const prompt = `You are a world-class research synthesis AI. You have access to a researcher's complete knowledge base on the project "${project?.name || 'Research Project'}".
+        const prompt = `You are a world-class research synthesis AI. You have access to a researcher's complete knowledge base on the project "${project.name}".
 
-PROJECT: ${project?.name}
-DESCRIPTION: ${project?.description || 'N/A'}
+PROJECT: ${project.name}
+DESCRIPTION: ${project.description || 'N/A'}
 
 KEY CONCEPTS IDENTIFIED: ${conceptList || 'None yet'}
 
@@ -86,7 +88,7 @@ ${openQuestions.map((q, i) => `${i + 1}. ${q}`).join('\n') || 'None recorded.'}
 
 Write a comprehensive, publication-quality research brief. Use the following structure exactly:
 
-# Research Brief: ${project?.name || 'Research Project'}
+# Research Brief: ${project.name}
 
 ## Executive Summary
 (2-3 sentences capturing the core thrust of this body of research)
@@ -117,7 +119,6 @@ Write a comprehensive, publication-quality research brief. Use the following str
 *Based on ${memories.length} memory entries across ${sessions?.length || 0} research sessions*`;
 
         const res = await openai.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
             messages: [
                 { role: 'system', content: 'You are a research synthesis expert. Write in a clear, precise, academic-adjacent style. Be concrete and specific — cite concepts and ideas from the research, not generic advice.' },
                 { role: 'user', content: prompt },
@@ -138,8 +139,7 @@ Write a comprehensive, publication-quality research brief. Use the following str
             },
             generatedAt: new Date().toISOString(),
         });
-    } catch (err) {
-        console.error('[/api/brief] Error:', err);
-        return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    } catch (error) {
+        return errorResponse(error, 'brief', 'Failed to generate brief');
     }
 }

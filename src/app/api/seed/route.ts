@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient, createAdminSupabaseClient } from '@/lib/supabase/server';
-import { embedBatch, formatEmbedding, embedText } from '@/lib/openai';
+import { errorResponse, readJson } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
+import { EMBEDDING_MODEL, embedDocuments, formatEmbedding } from '@/lib/openai';
+import { limitAi } from '@/lib/security/rate-limit';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -134,23 +137,9 @@ const CLUSTER_COLORS: Record<string, string> = {
 
 export async function POST(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const { projectId } = await req.json();
-        if (!projectId) return NextResponse.json({ error: 'projectId required' }, { status: 400 });
-
+        const user = await requireUser(req);
+        const { id: projectId } = await requireProject(user.id, (await readJson(req)).projectId);
         const admin = createAdminSupabaseClient();
-
-        // Verify project belongs to user
-        const { data: project } = await admin
-            .from('projects')
-            .select('id')
-            .eq('id', projectId)
-            .eq('user_id', user.id)
-            .single();
-        if (!project) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
 
         // Check if already seeded (avoid duplicates)
         const { count: existing } = await admin
@@ -163,9 +152,11 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ success: true, seeded: 0, message: 'Already seeded' });
         }
 
+        await limitAi(user.id);
+
         // Embed all memory contents in one batch
         const texts = SEED_MEMORIES.map(m => m.content);
-        const embeddings = await embedBatch(texts);
+        const embeddings = await embedDocuments(texts);
 
         const memoryRows = SEED_MEMORIES.map((mem, i) => ({
             user_id: user.id,
@@ -175,8 +166,7 @@ export async function POST(req: NextRequest) {
             source_type: mem.source_type,
             source_label: mem.label,
             importance_score: mem.importance_score,
-            metadata: {},
-            access_count: Math.floor(Math.random() * 5),
+            metadata: { embedding_model: EMBEDDING_MODEL },
         }));
 
         const { error: memErr } = await admin.from('memory_chunks').insert(memoryRows);
@@ -192,10 +182,12 @@ export async function POST(req: NextRequest) {
             color: CLUSTER_COLORS[c.cluster] || CLUSTER_COLORS.default,
         }));
 
-        const { data: upsertedConcepts } = await admin
+        const { data: upsertedConcepts, error: conceptError } = await admin
             .from('concepts')
             .upsert(conceptRows, { onConflict: 'project_id,label', ignoreDuplicates: false })
             .select('id, label');
+
+        if (conceptError) throw new Error(`Concept seed failed: ${conceptError.message}`);
 
         // Build concept map
         const conceptMap: Record<string, string> = {};
@@ -238,9 +230,10 @@ export async function POST(req: NextRequest) {
             }));
 
         if (relRows.length > 0) {
-            await admin
+            const { error: relError } = await admin
                 .from('concept_relationships')
                 .upsert(relRows, { onConflict: 'project_id,from_concept_id,to_concept_id', ignoreDuplicates: true });
+            if (relError) throw new Error(`Relationship seed failed: ${relError.message}`);
         }
 
         // Seed 3 ended sessions with summaries
@@ -275,7 +268,7 @@ export async function POST(req: NextRequest) {
         ];
 
         const { error: sessErr } = await admin.from('sessions').insert(sessionData);
-        if (sessErr) console.warn('Session seed warning:', sessErr.message);
+        if (sessErr) throw new Error(`Session seed failed: ${sessErr.message}`);
 
         return NextResponse.json({
             success: true,
@@ -285,9 +278,7 @@ export async function POST(req: NextRequest) {
             sessions: sessionData.length,
         });
 
-    } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Seed failed';
-        console.error('Seed error:', message);
-        return NextResponse.json({ error: message }, { status: 500 });
+    } catch (error) {
+        return errorResponse(error, 'seed', 'Failed to load the sample research');
     }
 }

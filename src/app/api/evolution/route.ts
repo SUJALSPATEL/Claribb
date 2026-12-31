@@ -1,42 +1,44 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { errorResponse } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
 import { openai } from '@/lib/openai';
+import { limitAi } from '@/lib/security/rate-limit';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
 
 export async function GET(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const user = await requireUser(req);
+        const project = await requireProject(user.id, req.nextUrl.searchParams.get('projectId'));
 
-        const projectId = req.nextUrl.searchParams.get('projectId');
-        if (!projectId) return NextResponse.json({ error: 'projectId required' }, { status: 400 });
-
-        // Get all sessions with summaries for this project
-        const { data: sessions } = await supabase
+        // A session is completed once it has been ended, which is also when it gets its summary
+        const { data, error } = await createAdminSupabaseClient()
             .from('sessions')
-            .select('id, title, summary, created_at, open_questions, resolved_questions, status')
-            .eq('project_id', projectId)
+            .select('id, title, summary, created_at, open_questions, resolved_questions')
+            .eq('project_id', project.id)
             .eq('user_id', user.id)
-            .not('summary', 'is', null)
+            .not('ended_at', 'is', null)
             .order('created_at', { ascending: true });
 
-        if (!sessions || sessions.length < 2) {
+        if (error) throw new Error(error.message);
+        const sessions = (data ?? []).filter(session => session.summary?.trim());
+
+        if (sessions.length < 2) {
             return NextResponse.json({
                 evolution: [],
                 message: 'Need at least 2 completed sessions to track belief evolution.',
-                sessionCount: sessions?.length ?? 0,
+                sessionCount: sessions.length,
             });
         }
 
+        await limitAi(user.id);
         const sessionSummaries = sessions
             .map((s, i) => `Session ${i + 1} (${new Date(s.created_at).toLocaleDateString()}): ${s.summary}`)
             .join('\n\n');
 
         const response = await openai.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
             messages: [
                 {
                     role: 'system',
@@ -93,7 +95,6 @@ Return JSON ONLY:
         });
 
     } catch (error) {
-        console.error('Evolution error:', error);
-        return NextResponse.json({ error: 'Failed to analyze belief evolution' }, { status: 500 });
+        return errorResponse(error, 'evolution', 'Failed to analyze belief evolution');
     }
 }

@@ -1,19 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { errorResponse, readJson } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
 import { openai } from '@/lib/openai';
+import { limitAi } from '@/lib/security/rate-limit';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
 import type { ResearchDigest } from '@/types';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const { projectId } = await req.json();
-        if (!projectId) return NextResponse.json({ error: 'projectId required' }, { status: 400 });
+        const user = await requireUser(req);
+        const project = await requireProject(user.id, (await readJson(req)).projectId);
+        const projectId = project.id;
+        const supabase = createAdminSupabaseClient();
 
         // Get recent sessions (if available)
         const { data: sessions } = await supabase
@@ -43,14 +43,6 @@ export async function POST(req: NextRequest) {
             .order('weight', { ascending: false })
             .limit(30);
 
-        // Get project info
-        const { data: project } = await supabase
-            .from('projects')
-            .select('name, description')
-            .eq('id', projectId)
-            .eq('user_id', user.id)
-            .single();
-
         // Build context from whatever is available
         const sessionSummaries = (sessions || []).map(s => s.summary).filter(Boolean).join('\n');
         const memorySnippets = (memories || []).slice(0, 8).map(m => m.content.slice(0, 300)).join('\n---\n');
@@ -59,7 +51,7 @@ export async function POST(req: NextRequest) {
 
         // Build rich context
         const contextParts: string[] = [];
-        if (project) contextParts.push(`Project: ${project.name}${project.description ? ` - ${project.description}` : ''}`);
+        contextParts.push(`Project: ${project.name}${project.description ? ` - ${project.description}` : ''}`);
         if (sessionSummaries) contextParts.push(`Session summaries:\n${sessionSummaries}`);
         if (memorySnippets) contextParts.push(`Recent research notes:\n${memorySnippets}`);
         if (conceptList) contextParts.push(`Known concepts: ${conceptList}`);
@@ -84,8 +76,8 @@ export async function POST(req: NextRequest) {
             });
         }
 
+        await limitAi(user.id);
         const response = await openai.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
             messages: [
                 {
                     role: 'system',
@@ -116,28 +108,23 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Digest provider returned invalid JSON' }, { status: 502 });
         }
 
-        // Store digest (non-fatal if table doesn't exist)
-        let digestId = null;
-        try {
-            const { data: digest } = await supabase
-                .from('research_digests')
-                .insert({
-                    project_id: projectId,
-                    user_id: user.id,
-                    connections_found: parsed.connections_found || [],
-                    gaps_detected: parsed.gaps_detected || [],
-                    open_questions: allOpenQuestions.slice(0, 5),
-                })
-                .select()
-                .single();
-            digestId = digest?.id;
-        } catch {
-            // Table may not exist yet, that's ok
-        }
+        // The digest is still worth showing if it could not be stored
+        const { data: stored, error: storeError } = await supabase
+            .from('research_digests')
+            .insert({
+                project_id: projectId,
+                user_id: user.id,
+                connections_found: parsed.connections_found || [],
+                gaps_detected: parsed.gaps_detected || [],
+                open_questions: allOpenQuestions.slice(0, 5),
+            })
+            .select('id')
+            .single();
+        if (storeError) console.error('[digest] not stored:', storeError.message);
 
         return NextResponse.json({
             digest: {
-                id: digestId,
+                id: stored?.id ?? null,
                 connections_found: parsed.connections_found || [],
                 gaps_detected: parsed.gaps_detected || [],
                 suggested_questions: parsed.suggested_questions || [],
@@ -147,41 +134,27 @@ export async function POST(req: NextRequest) {
             },
         });
 
-    } catch (error: unknown) {
-        console.error('Digest error:', error);
-        const message = error instanceof Error ? error.message : 'Failed to generate digest';
-        return NextResponse.json({ error: message }, { status: 500 });
+    } catch (error) {
+        return errorResponse(error, 'digest POST', 'Failed to generate digest');
     }
 }
 
 export async function GET(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const { searchParams } = new URL(req.url);
-        const projectId = searchParams.get('projectId');
-
-        if (!projectId) return NextResponse.json({ error: 'projectId required' }, { status: 400 });
-
-        try {
-            const { data: digest } = await supabase
-                .from('research_digests')
-                .select('*')
-                .eq('project_id', projectId)
-                .eq('user_id', user.id)
-                .eq('is_read', false)
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .single();
-
-            return NextResponse.json({ digest: digest || null });
-        } catch {
-            return NextResponse.json({ digest: null });
-        }
-    } catch {
-        return NextResponse.json({ digest: null });
+        const user = await requireUser(req);
+        const project = await requireProject(user.id, new URL(req.url).searchParams.get('projectId'));
+        const { data: digest, error } = await createAdminSupabaseClient()
+            .from('research_digests')
+            .select('*')
+            .eq('project_id', project.id)
+            .eq('user_id', user.id)
+            .eq('is_read', false)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+        if (error) throw new Error(error.message);
+        return NextResponse.json({ digest });
+    } catch (error) {
+        return errorResponse(error, 'digest GET', 'Failed to load the digest');
     }
 }

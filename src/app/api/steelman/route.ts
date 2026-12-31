@@ -1,28 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
-import { openai } from '@/lib/openai';
+import { errorResponse, readJson, requireText } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
 import { retrieveMemories } from '@/lib/memory/store';
+import { SIMILARITY } from '@/lib/memory/thresholds';
+import { openai } from '@/lib/openai';
+import { limitAi } from '@/lib/security/rate-limit';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
 
 export async function POST(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const { projectId, position } = await req.json();
-        if (!projectId || !position) {
-            return NextResponse.json({ error: 'projectId and position required' }, { status: 400 });
-        }
+        const user = await requireUser(req);
+        const body = await readJson(req);
+        const position = requireText(body.position, 'position', 4000);
+        const project = await requireProject(user.id, body.projectId);
+        await limitAi(user.id);
 
         // Get memories to understand research context
-        const memories = await retrieveMemories(position, projectId, user.id, 0.6, 6);
+        const memories = await retrieveMemories(position, project.id, user.id, { threshold: SIMILARITY.broad, limit: 6 });
         const memoryContext = memories.map(m => m.content.slice(0, 300)).join('\n\n');
 
         const response = await openai.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
             messages: [
                 {
                     role: 'system',
@@ -61,7 +60,6 @@ Return JSON ONLY in this format:
         return NextResponse.json({ steelman: result, memoriesAnalyzed: memories.length });
 
     } catch (error) {
-        console.error('Steelman error:', error);
-        return NextResponse.json({ error: 'Failed to generate steelman' }, { status: 500 });
+        return errorResponse(error, 'steelman', 'Failed to generate steelman');
     }
 }

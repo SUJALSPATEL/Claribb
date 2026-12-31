@@ -1,45 +1,52 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
-import Groq from 'groq-sdk';
+import { ApiError, errorResponse, readJson } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
+import { openai } from '@/lib/openai';
+import { limitAi } from '@/lib/security/rate-limit';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
 
-const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
-
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
     try {
-        const { projectId } = await req.json();
-        if (!projectId) return NextResponse.json({ error: 'projectId required' }, { status: 400 });
+        const user = await requireUser(req);
+        const project = await requireProject(user.id, (await readJson(req)).projectId);
+        await limitAi(user.id);
+        const supabase = createAdminSupabaseClient();
 
         // Fetch knowledge graph topology
         const [conceptsRes, relsRes, memoriesRes, sessionsRes] = await Promise.all([
             supabase
                 .from('concepts')
                 .select('id, label, weight, cluster, created_at')
-                .eq('project_id', projectId)
+                .eq('project_id', project.id)
+                .eq('user_id', user.id)
                 .order('weight', { ascending: false })
                 .limit(60),
             supabase
                 .from('concept_relationships')
-                .select('id, source_id, target_id, relationship_type, strength')
-                .eq('project_id', projectId),
+                .select('id, from_concept_id, to_concept_id, relationship_type, strength')
+                .eq('project_id', project.id),
             supabase
                 .from('memory_chunks')
                 .select('content, importance_score, source_type, created_at')
-                .eq('project_id', projectId)
+                .eq('project_id', project.id)
+                .eq('user_id', user.id)
                 .order('importance_score', { ascending: false })
                 .limit(30),
             supabase
-                .from('research_sessions')
-                .select('summary, key_insights, open_questions')
-                .eq('project_id', projectId)
-                .not('summary', 'is', null)
+                .from('sessions')
+                .select('title, summary, open_questions')
+                .eq('project_id', project.id)
+                .eq('user_id', user.id)
+                .not('ended_at', 'is', null)
                 .order('created_at', { ascending: false })
                 .limit(10),
         ]);
+
+        const loadError = conceptsRes.error ?? relsRes.error ?? memoriesRes.error ?? sessionsRes.error;
+        if (loadError) throw new Error(loadError.message);
 
         const concepts = conceptsRes.data || [];
         const relationships = relsRes.data || [];
@@ -53,8 +60,8 @@ export async function POST(req: NextRequest) {
         // Topology analysis
         // 1. Find concepts with NO relationships (isolated nodes → unexplored)
         const connectedIds = new Set([
-            ...relationships.map(r => r.source_id),
-            ...relationships.map(r => r.target_id),
+            ...relationships.map(r => r.from_concept_id),
+            ...relationships.map(r => r.to_concept_id),
         ]);
         const isolatedConcepts = concepts.filter(c => !connectedIds.has(c.id)).slice(0, 8);
 
@@ -74,23 +81,35 @@ export async function POST(req: NextRequest) {
         // 4. Find high-weight concepts that appear rarely in relationships
         const relCounts: Record<string, number> = {};
         relationships.forEach(r => {
-            relCounts[r.source_id] = (relCounts[r.source_id] || 0) + 1;
-            relCounts[r.target_id] = (relCounts[r.target_id] || 0) + 1;
+            relCounts[r.from_concept_id] = (relCounts[r.from_concept_id] || 0) + 1;
+            relCounts[r.to_concept_id] = (relCounts[r.to_concept_id] || 0) + 1;
         });
         const underexplored = concepts
             .filter(c => c.weight > 2 && (relCounts[c.id] || 0) < 2)
             .slice(0, 6);
+
+        // 5. Spell out the strongest links between known concepts
+        const labels = new Map(concepts.map(c => [c.id, c.label]));
+        const links = relationships
+            .filter(r => r.relationship_type !== 'contradicts' && labels.has(r.from_concept_id) && labels.has(r.to_concept_id))
+            .sort((a, b) => (b.strength ?? 0) - (a.strength ?? 0))
+            .slice(0, 20);
 
         // Prepare topology summary for LLM
         const topologyContext = [
             `CONCEPTS (${concepts.length} total, top by frequency):`,
             concepts.slice(0, 25).map(c => `  • ${c.label} [weight: ${c.weight}, cluster: ${c.cluster || 'uncategorized'}]`).join('\n'),
             '',
+            links.length > 0
+                ? `CONCEPT LINKS:\n` +
+                links.map(r => `  • "${labels.get(r.from_concept_id)}" ${r.relationship_type} "${labels.get(r.to_concept_id)}"`).join('\n')
+                : '',
+            '',
             contradictions.length > 0
                 ? `CONTRADICTIONS DETECTED (${contradictions.length}):\n` +
                 contradictions.map(r => {
-                    const src = concepts.find(c => c.id === r.source_id)?.label || r.source_id;
-                    const tgt = concepts.find(c => c.id === r.target_id)?.label || r.target_id;
+                    const src = concepts.find(c => c.id === r.from_concept_id)?.label || r.from_concept_id;
+                    const tgt = concepts.find(c => c.id === r.to_concept_id)?.label || r.to_concept_id;
                     return `  • "${src}" CONTRADICTS "${tgt}" (strength: ${r.strength?.toFixed(2)})`;
                 }).join('\n')
                 : 'NO CONTRADICTIONS FOUND',
@@ -110,6 +129,11 @@ export async function POST(req: NextRequest) {
                 : '',
             '',
             sessions.length > 0
+                ? `PAST SESSIONS (most recent first):\n` +
+                sessions.filter(s => s.summary).slice(0, 5).map(s => `  • ${s.title}: ${s.summary.slice(0, 250)}`).join('\n')
+                : '',
+            '',
+            sessions.length > 0
                 ? `OPEN QUESTIONS FROM SESSIONS:\n` +
                 sessions.flatMap(s => s.open_questions || []).slice(0, 8).map((q: string) => `  • ${q}`).join('\n')
                 : '',
@@ -118,8 +142,7 @@ export async function POST(req: NextRequest) {
             memories.slice(0, 8).map(m => `  • ${m.content.slice(0, 150)}`).join('\n'),
         ].filter(Boolean).join('\n');
 
-        const completion = await groq.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
+        const completion = await openai.chat.completions.create({
             messages: [
                 {
                     role: 'system',
@@ -155,13 +178,12 @@ Return ONLY the JSON array, no markdown, no explanation.`,
 
         const raw = completion.choices[0]?.message?.content?.trim() || '[]';
 
-        // Parse JSON robustly
-        let hypotheses = [];
+        let hypotheses: unknown;
         try {
-            const jsonMatch = raw.match(/\[[\s\S]*\]/);
-            hypotheses = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
-        } catch {
-            hypotheses = [];
+            hypotheses = JSON.parse(raw.match(/\[[\s\S]*\]/)?.[0] ?? raw);
+        } catch { /* reported below */ }
+        if (!Array.isArray(hypotheses) || hypotheses.length === 0) {
+            throw new ApiError(502, 'No hypotheses could be generated. Please try again.');
         }
 
         return NextResponse.json({
@@ -174,8 +196,7 @@ Return ONLY the JSON array, no markdown, no explanation.`,
                 clusters: clusters.length,
             },
         });
-    } catch (err) {
-        console.error('Hypotheses error:', err);
-        return NextResponse.json({ error: 'Failed to generate hypotheses' }, { status: 500 });
+    } catch (error) {
+        return errorResponse(error, 'hypotheses', 'Failed to generate hypotheses');
     }
 }

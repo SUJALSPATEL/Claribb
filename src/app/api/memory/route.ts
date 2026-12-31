@@ -1,130 +1,97 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
-import { storeMemory } from '@/lib/memory/store';
-import { extractAndStoreConcepts } from '@/lib/memory/store';
+import { ApiError, errorResponse, readJson, requireText } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
+import { extractAndStoreConcepts, retrieveMemories, storeMemory } from '@/lib/memory/store';
+import { limitAi, limitMemoryPreview } from '@/lib/security/rate-limit';
+import { fetchPublicPage } from '@/lib/security/safe-fetch';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
+import { extractPage } from '@/lib/text';
 
 export const runtime = 'nodejs';
-export const maxDuration = 30;
+export const maxDuration = 60;
 
-// Fallback URL text extraction without external libraries
-async function extractUrlText(url: string): Promise<{ title: string; content: string }> {
-    try {
-        const res = await fetch(url, {
-            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CLARIBB-Research-Bot/1.0)' },
-            signal: AbortSignal.timeout(8000),
-        });
-        const html = await res.text();
+const MAX_NOTE = 50_000;
+const MAX_PAGE_TEXT = 8000;
 
-        // Extract title
-        const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-        const title = titleMatch ? titleMatch[1].trim() : url;
-
-        // Strip HTML tags and extract readable text
-        const textContent = html
-            .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-            .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-            .replace(/<nav[^>]*>[\s\S]*?<\/nav>/gi, '')
-            .replace(/<header[^>]*>[\s\S]*?<\/header>/gi, '')
-            .replace(/<footer[^>]*>[\s\S]*?<\/footer>/gi, '')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 8000);
-
-        return { title, content: textContent };
-    } catch {
-        throw new Error('Failed to fetch URL content');
-    }
-}
-
+// POST: add a note or a web page to a project's memory
 export async function POST(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
+        const user = await requireUser(req);
+        const body = await readJson(req);
+        const project = await requireProject(user.id, body.projectId);
+        const customLabel = typeof body.sourceLabel === 'string' ? body.sourceLabel.trim().slice(0, 200) : '';
 
-        if (!user) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
+        let content: string;
+        let label: string;
+        let sourceType: 'note' | 'url';
 
-        const body = await req.json();
-        const { type, content, url, projectId, sourceLabel } = body;
-
-        if (!projectId) {
-            return NextResponse.json({ error: 'projectId required' }, { status: 400 });
-        }
-
-        let textContent = '';
-        let label = sourceLabel || 'Manual Note';
-        let source: 'note' | 'url' | 'document' = 'note';
-
-        if (type === 'text' && content) {
-            textContent = content;
-            source = 'note';
-            label = sourceLabel || `Note — ${new Date().toLocaleDateString()}`;
-        } else if (type === 'url' && url) {
-            const { title, content: urlContent } = await extractUrlText(url);
-            textContent = urlContent;
-            label = title || url;
-            source = 'url';
+        if (body.type === 'text') {
+            content = requireText(body.content, 'content', MAX_NOTE);
+            label = customLabel || `Note — ${new Date().toLocaleDateString()}`;
+            sourceType = 'note';
+            await limitAi(user.id);
+        } else if (body.type === 'url') {
+            const url = requireText(body.url, 'url', 2048);
+            await limitAi(user.id);
+            const page = await fetchPublicPage(url);
+            const extracted = extractPage(page.text);
+            content = extracted.content.slice(0, MAX_PAGE_TEXT);
+            label = (extracted.title || page.url).slice(0, 200);
+            sourceType = 'url';
         } else {
-            return NextResponse.json({ error: 'type (text/url) and content/url required' }, { status: 400 });
+            throw new ApiError(400, 'type (text/url) and content/url required');
         }
 
-        if (textContent.length < 20) {
-            return NextResponse.json({ error: 'Content too short to embed' }, { status: 400 });
-        }
+        if (content.length < 20) throw new ApiError(400, 'Content too short to embed');
 
-        // Store memory + extract concepts in parallel
-        const [chunksStored] = await Promise.all([
-            storeMemory({
-                userId: user.id,
-                projectId,
-                content: textContent,
-                sourceType: source,
-                sourceLabel: label,
-                importanceScore: 0.7,
-            }),
-            extractAndStoreConcepts(textContent, projectId, user.id),
-        ]);
-
-        return NextResponse.json({
-            success: true,
-            chunksStored,
-            label,
-            sourceType: source,
+        const chunksStored = await storeMemory({
+            userId: user.id,
+            projectId: project.id,
+            content,
+            sourceType,
+            sourceLabel: label,
+            importanceScore: 0.7,
         });
 
-    } catch (error: unknown) {
-        console.error('Memory add error:', error);
-        const message = error instanceof Error ? error.message : 'Failed to add memory';
-        return NextResponse.json({ error: message }, { status: 500 });
+        // The memory is already stored, so a graph failure is reported without failing the request.
+        const conceptsAdded = await extractAndStoreConcepts(content, project.id, user.id).catch(error => {
+            console.error('[memory POST] concepts', error);
+            return 'failed' as const;
+        });
+
+        return NextResponse.json({ success: true, chunksStored, conceptsAdded, label, sourceType });
+    } catch (error) {
+        return errorResponse(error, 'memory POST', 'Failed to add memory');
     }
 }
 
-// GET: retrieve memories for a project
+// GET: list a project's memories, or search them by meaning with ?query=
 export async function GET(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
+        const user = await requireUser(req);
         const { searchParams } = new URL(req.url);
-        const projectId = searchParams.get('projectId');
-        const limit = parseInt(searchParams.get('limit') || '20');
+        const project = await requireProject(user.id, searchParams.get('projectId'));
+        const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '20', 10) || 20, 1), 100);
+        const query = searchParams.get('query')?.trim().slice(0, 500);
 
-        if (!projectId) return NextResponse.json({ error: 'projectId required' }, { status: 400 });
+        if (query) {
+            await limitMemoryPreview(user.id);
+            const memories = await retrieveMemories(query, project.id, user.id, { limit, trackAccess: false });
+            return NextResponse.json({ memories });
+        }
 
-        const { data: memories } = await supabase
+        const supabase = createAdminSupabaseClient();
+        const { data, error } = await supabase
             .from('memory_chunks')
             .select('id, content, source_type, source_label, importance_score, access_count, created_at')
-            .eq('project_id', projectId)
+            .eq('project_id', project.id)
             .eq('user_id', user.id)
             .order('created_at', { ascending: false })
             .limit(limit);
+        if (error) throw new Error(error.message);
 
-        return NextResponse.json({ memories: memories || [] });
-    } catch {
-        return NextResponse.json({ memories: [] });
+        return NextResponse.json({ memories: data ?? [] });
+    } catch (error) {
+        return errorResponse(error, 'memory GET', 'Failed to load memories');
     }
 }

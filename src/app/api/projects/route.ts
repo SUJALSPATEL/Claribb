@@ -1,117 +1,73 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { ApiError, errorResponse, isUuid, readJson, requireText } from '@/lib/api/errors';
+import { requireUser } from '@/lib/auth/guard';
+import { getProjectMetrics } from '@/lib/memory/metrics';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
+
+const optionalText = (value: unknown, maxLength: number, fallback: string) =>
+    typeof value === 'string' && value ? value.slice(0, maxLength) : fallback;
 
 export async function GET(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const { data: projects, error } = await supabase
+        const user = await requireUser(req);
+        const { data: projects, error } = await createAdminSupabaseClient()
             .from('projects')
             .select('*')
             .eq('user_id', user.id)
             .order('updated_at', { ascending: false });
+        if (error) throw new Error(error.message);
 
-        if (error) throw error;
-
-        // Enrich projects with stats — resilient to missing tables
-        const enriched = await Promise.all(
-            (projects || []).map(async project => {
-                try {
-                    const [memCount, sessionCount, conceptCount] = await Promise.all([
-                        supabase
-                            .from('memory_chunks')
-                            .select('id', { count: 'exact', head: true })
-                            .eq('project_id', project.id),
-                        supabase
-                            .from('sessions')
-                            .select('id', { count: 'exact', head: true })
-                            .eq('project_id', project.id),
-                        supabase
-                            .from('concepts')
-                            .select('id', { count: 'exact', head: true })
-                            .eq('project_id', project.id),
-                    ]);
-
-                    return {
-                        ...project,
-                        memory_count: memCount.count ?? 0,
-                        session_count: sessionCount.count ?? 0,
-                        concept_count: conceptCount.count ?? 0,
-                        depth_score: 0,
-                    };
-                } catch {
-                    // Tables may not exist yet
-                    return { ...project, memory_count: 0, session_count: 0, concept_count: 0, depth_score: 0 };
-                }
-            })
-        );
-
-        return NextResponse.json({ projects: enriched });
-    } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Failed to fetch projects';
-        return NextResponse.json({ error: message }, { status: 500 });
+        return NextResponse.json({
+            projects: await Promise.all((projects ?? []).map(async project => {
+                const metrics = await getProjectMetrics(project.id, user.id);
+                return {
+                    ...project,
+                    memory_count: metrics.memories,
+                    session_count: metrics.completedSessions,
+                    concept_count: metrics.concepts,
+                    depth_score: metrics.depthScore,
+                };
+            })),
+        });
+    } catch (error) {
+        return errorResponse(error, 'projects GET', 'Failed to fetch projects');
     }
 }
 
 export async function POST(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const body = await req.json();
-        const { name, description, color, icon } = body;
-
-        if (!name) return NextResponse.json({ error: 'name required' }, { status: 400 });
-
-        const { data: project, error } = await supabase
+        const user = await requireUser(req);
+        const body = await readJson(req);
+        const { data: project, error } = await createAdminSupabaseClient()
             .from('projects')
             .insert({
                 user_id: user.id,
-                name,
-                description: description || '',
-                color: color || '#6366f1',
-                icon: icon || '🔬',
+                name: requireText(body.name, 'name', 200),
+                description: optionalText(body.description, 2000, ''),
+                color: optionalText(body.color, 20, '#6366f1'),
+                icon: optionalText(body.icon, 16, '🔬'),
             })
             .select()
             .single();
-
-        if (error) throw error;
-
+        if (error) throw new Error(error.message);
         return NextResponse.json({ project });
-    } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Failed to create project';
-        return NextResponse.json({ error: message }, { status: 500 });
+    } catch (error) {
+        return errorResponse(error, 'projects POST', 'Failed to create project');
     }
 }
 
 export async function DELETE(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
+        // The demo account is shared: one visitor must not remove what others are using
+        const user = await requireUser(req, { allowDemo: false });
+        const id = new URL(req.url).searchParams.get('id');
+        if (!id) throw new ApiError(400, 'id required');
+        if (!isUuid(id)) throw new ApiError(404, 'Project not found');
 
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const { searchParams } = new URL(req.url);
-        const id = searchParams.get('id');
-
-        if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 });
-
-        const { error } = await supabase
-            .from('projects')
-            .delete()
-            .eq('id', id)
-            .eq('user_id', user.id);
-
-        if (error) throw error;
-
+        const { error } = await createAdminSupabaseClient().from('projects').delete().eq('id', id).eq('user_id', user.id);
+        if (error) throw new Error(error.message);
         return NextResponse.json({ success: true });
-    } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Failed to delete project';
-        return NextResponse.json({ error: message }, { status: 500 });
+    } catch (error) {
+        return errorResponse(error, 'projects DELETE', 'Failed to delete project');
     }
 }

@@ -1,66 +1,50 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createServerSupabaseClient, createAdminSupabaseClient } from '@/lib/supabase/server';
-import { openai } from '@/lib/openai';
-import { embedText, formatEmbedding } from '@/lib/openai';
+import { errorResponse, readJson, requireText } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
+import { searchByEmbedding } from '@/lib/memory/store';
+import { SIMILARITY } from '@/lib/memory/thresholds';
+import { embedQuery, openai } from '@/lib/openai';
+import { limitAi } from '@/lib/security/rate-limit';
+import { createAdminSupabaseClient } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
 
 export async function POST(req: NextRequest) {
     try {
-        const supabase = await createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-        const { projectId, query } = await req.json();
-        if (!projectId || !query) {
-            return NextResponse.json({ error: 'projectId and query required' }, { status: 400 });
-        }
-
+        const user = await requireUser(req);
+        const body = await readJson(req);
+        const query = requireText(body.query, 'query', 2000);
+        const project = await requireProject(user.id, body.projectId);
         const admin = createAdminSupabaseClient();
 
         // 1. Get all OTHER projects for this user
-        const { data: otherProjects } = await admin
+        const { data: otherProjects, error: projectsError } = await admin
             .from('projects')
             .select('id, name')
             .eq('user_id', user.id)
-            .neq('id', projectId);
+            .neq('id', project.id);
+        if (projectsError) throw new Error(projectsError.message);
 
         if (!otherProjects || otherProjects.length === 0) {
             return NextResponse.json({ insights: [], message: 'No other projects to search across yet.' });
         }
 
-        // 2. Embed the current query
-        const queryEmbedding = await embedText(query);
+        await limitAi(user.id);
 
-        // 3. Search memories across ALL other projects
-        const crossProjectMemories: Array<{ project_id: string; project_name: string; content: string; similarity: number; source_label: string }> = [];
-
-        for (const project of otherProjects.slice(0, 5)) {
-            const { data } = await admin.rpc('search_memories', {
-                query_embedding: formatEmbedding(queryEmbedding),
-                match_project_id: project.id,
-                match_user_id: user.id,
-                match_threshold: 0.72,
-                match_count: 3,
-            });
-
-            if (data && data.length > 0) {
-                crossProjectMemories.push(...data.map((m: { content: string; similarity: number; source_label: string }) => ({
-                    project_id: project.id,
-                    project_name: project.name,
-                    content: m.content,
-                    similarity: m.similarity,
-                    source_label: m.source_label,
-                })));
-            }
-        }
+        // 2. Search the other projects' memories with one embedded query
+        const queryEmbedding = await embedQuery(query);
+        const searched = otherProjects.slice(0, 5);
+        const crossProjectMemories = (await Promise.all(searched.map(async other => {
+            const matches = await searchByEmbedding(queryEmbedding, other.id, user.id, { threshold: SIMILARITY.relevant, limit: 3 });
+            return matches.map(m => ({ project_name: other.name, content: m.content, similarity: m.similarity ?? 0 }));
+        }))).flat();
 
         if (crossProjectMemories.length === 0) {
             return NextResponse.json({ insights: [], message: 'No cross-project connections found yet.' });
         }
 
-        // 4. Use LLM to synthesize surprising connections
+        // 3. Use LLM to synthesize surprising connections
         const memorySummary = crossProjectMemories
             .sort((a, b) => b.similarity - a.similarity)
             .slice(0, 6)
@@ -68,7 +52,6 @@ export async function POST(req: NextRequest) {
             .join('\n\n');
 
         const response = await openai.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
             messages: [
                 {
                     role: 'system',
@@ -104,12 +87,11 @@ Return JSON ONLY:
         return NextResponse.json({
             insights: result.insights || [],
             metaInsight: result.meta_insight || '',
-            projectsSearched: otherProjects.length,
+            projectsSearched: searched.length,
             memoriesFound: crossProjectMemories.length,
         });
 
     } catch (error) {
-        console.error('Serendipity error:', error);
-        return NextResponse.json({ error: 'Failed to find cross-project insights' }, { status: 500 });
+        return errorResponse(error, 'serendipity', 'Failed to find cross-project insights');
     }
 }
