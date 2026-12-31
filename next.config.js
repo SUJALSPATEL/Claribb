@@ -3,11 +3,9 @@ const nextConfig = {
     // Mark heavy server-only packages as external to avoid bundling issues
     serverExternalPackages: ['pdf-parse', 'article-extractor'],
 
-    // Allow images from external sources
+    // No remotePatterns: the image optimizer must not fetch arbitrary external URLs.
+    // Add exact hostnames here if a page ever needs next/image for a remote source.
     images: {
-        remotePatterns: [
-            { protocol: 'https', hostname: '**' },
-        ],
         formats: ['image/avif', 'image/webp'],
     },
 
