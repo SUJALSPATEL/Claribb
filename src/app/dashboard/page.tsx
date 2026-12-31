@@ -22,6 +22,7 @@ function DashboardContent() {
     const [digestError, setDigestError] = useState('');
     const [digestGenerated, setDigestGenerated] = useState(false);
     const [seeding, setSeeding] = useState(false);
+    const [loadError, setLoadError] = useState('');
     const router = useRouter();
     const searchParams = useSearchParams();
 
@@ -38,22 +39,12 @@ function DashboardContent() {
         try {
             const res = await fetch('/api/projects');
             const data = await res.json();
-            const apiProjects = data.projects || [];
-
-            // Merge with any locally-created projects (demo fallback)
-            let localProjects: Project[] = [];
-            try {
-                localProjects = JSON.parse(localStorage.getItem('claribb_local_projects') || '[]');
-            } catch { /* ignore */ }
-
-            // Deduplicate by id — API projects take priority
-            const apiIds = new Set(apiProjects.map((p: Project) => p.id));
-            const onlyLocal = localProjects.filter((p: Project) => !apiIds.has(p.id));
-            const loaded = [...apiProjects, ...onlyLocal];
+            if (!res.ok) throw new Error(data.error);
+            const loaded: Project[] = data.projects;
             setProjects(loaded);
 
             // Auto-fetch existing (unread) digest for first project
-            if (loaded.length > 0 && loaded[0].user_id !== 'local') {
+            if (loaded.length > 0) {
                 try {
                     const dRes = await fetch(`/api/digest?projectId=${loaded[0].id}`);
                     const dData = await dRes.json();
@@ -62,11 +53,7 @@ function DashboardContent() {
             }
         } catch (err) {
             console.error('Failed to fetch projects:', err);
-            // Still try to load local projects
-            try {
-                const localProjects = JSON.parse(localStorage.getItem('claribb_local_projects') || '[]');
-                setProjects(localProjects);
-            } catch { /* ignore */ }
+            setLoadError('Your projects could not be loaded. Reload the page to try again.');
         } finally {
             setLoading(false);
         }
@@ -105,6 +92,13 @@ function DashboardContent() {
 
     return (
         <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto">
+            {loadError && (
+                <div role="alert" className="mb-4 px-4 py-3 rounded-xl text-sm"
+                    style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: '#fca5a5' }}>
+                    {loadError}
+                </div>
+            )}
+
             {/* Header */}
             <motion.div
                 initial={{ opacity: 0, y: -10 }}
@@ -438,14 +432,16 @@ function DashboardContent() {
                                     });
                                     const { project } = await createRes.json();
                                     if (!project?.id) throw new Error('Failed to create project');
-                                    await fetch('/api/seed', {
+                                    const seedRes = await fetch('/api/seed', {
                                         method: 'POST',
                                         headers: { 'Content-Type': 'application/json' },
                                         body: JSON.stringify({ projectId: project.id }),
                                     });
+                                    if (!seedRes.ok) throw new Error((await seedRes.json().catch(() => null))?.error || 'The sample research could not be loaded');
                                     router.push(`/dashboard/workspace/${project.id}`);
                                 } catch (err) {
                                     console.error('Demo seed failed:', err);
+                                    setLoadError(err instanceof Error ? err.message : 'The sample research could not be loaded');
                                     setSeeding(false);
                                 }
                             }}
@@ -457,7 +453,7 @@ function DashboardContent() {
                             }}
                         >
                             {seeding ? (
-                                <><Loader2 className="w-4 h-4 animate-spin" /> Loading 28 research memories...</>
+                                <><Loader2 className="w-4 h-4 animate-spin" /> Loading sample research...</>
                             ) : (
                                 <><Sparkles className="w-4 h-4" /> Try Demo Project</>
                             )}

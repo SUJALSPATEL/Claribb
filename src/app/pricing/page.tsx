@@ -4,181 +4,113 @@ import { useState, useEffect } from 'react';
 import { createClientSupabaseClient } from '@/lib/supabase/client';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Brain, Check, ArrowRight, Zap, Shield, Users, Building2, ChevronDown, Star, X } from 'lucide-react';
+import { Brain, Check, Clock, ArrowRight, Zap, Users, Building2, ChevronDown, Star, X } from 'lucide-react';
+import { ANNUAL_DISCOUNT_PERCENT, MONTHLY_PRICE_INR, annualPrice, formatINR } from '@/lib/plans';
 
-declare global {
-    interface Window {
-        Razorpay: new (options: RazorpayOptions) => RazorpayInstance;
-    }
-}
-interface RazorpayOptions {
-    key: string;
-    amount: number;
-    currency: string;
-    name: string;
-    description: string;
-    image?: string;
-    order_id: string;
-    handler: (response: {
-        razorpay_payment_id: string;
-        razorpay_order_id: string;
-        razorpay_signature: string;
-    }) => void;
-    prefill?: { name?: string; email?: string };
-    theme?: { color?: string };
-    modal?: { ondismiss?: () => void };
-}
-interface RazorpayInstance {
-    open(): void;
-}
-
+// `available` marks what exists today. During the preview all of it is free, so the paid
+// plans list only what they are planned to add.
 const PLANS = [
     {
         id: 'free',
         tier: '01',
         name: 'Free',
-        price: 0,
         priceINR: 0,
-        period: '/mo',
-        tagline: 'For students and hobbyists',
-        description: 'Start building your research memory. No credit card required.',
+        description: 'Everything Claribb can do today, free during the preview. No card required.',
         color: '#6366f1',
         colorBg: 'rgba(99,102,241,0.06)',
         colorBorder: 'rgba(99,102,241,0.2)',
         icon: Brain,
         cta: 'Get Started Free',
         ctaLink: '/auth',
+        available: true,
         features: [
-            { text: '3 research projects', included: true },
-            { text: '100 memory chunks', included: true },
-            { text: '5 AI agents (Recall, Explorer, Critique, Connector, Conflict Detector)', included: true },
-            { text: '10 sessions / month', included: true },
-            { text: 'Knowledge Graph (basic)', included: true },
-            { text: 'Community support', included: true },
-            { text: 'Deep Research mode', included: false },
-            { text: 'Steelman Engine', included: false },
-            { text: 'Belief Evolution Tracker', included: false },
-            { text: 'Trajectory Prediction', included: false },
-            { text: 'Cross-project Serendipity', included: false },
-            { text: 'Voice Research Mode', included: false },
-            { text: 'Export Research Briefs', included: false },
-            { text: 'Priority support', included: false },
+            'Research projects with persistent memory',
+            '5 AI agents (Recall, Explorer, Critique, Connector, Conflict Detector)',
+            'Knowledge Graph',
+            'Deep Research mode',
+            'Steelman Engine',
+            'Belief Evolution Tracker',
+            'Trajectory Prediction',
+            'Cross-project Serendipity',
+            'Voice input (in supported browsers)',
+            'Research Briefs',
+            'Collab servers with group AI chat',
+            'Fair-use limits: 300 AI requests and 15 Deep Research runs a day',
         ],
     },
     {
         id: 'pro',
         tier: '02',
         name: 'Pro',
-        price: 12,
-        priceINR: 799,
-        period: '/mo',
-        tagline: 'For researchers and professionals',
-        description: 'Everything you need to go deep on any research topic.',
+        priceINR: MONTHLY_PRICE_INR.pro,
+        description: 'For researchers who need more than the free allowance. Not on sale yet.',
         color: '#E83E8C',
         colorBg: 'rgba(232,62,140,0.08)',
         colorBorder: 'rgba(232,62,140,0.35)',
         icon: Zap,
-        cta: 'Upgrade to Pro',
+        cta: 'Not available yet',
         popular: true,
-        razorpayPlanId: 'plan_pro_monthly',
+        available: false,
         features: [
-            { text: 'Unlimited research projects', included: true },
-            { text: 'Unlimited memory chunks', included: true },
-            { text: 'All 5 AI agents', included: true },
-            { text: 'Unlimited research sessions', included: true },
-            { text: 'Full Knowledge Graph', included: true },
-            { text: 'Deep Research mode', included: true },
-            { text: 'Steelman Engine', included: true },
-            { text: 'Belief Evolution Tracker', included: true },
-            { text: 'Trajectory Prediction', included: true },
-            { text: 'Cross-project Serendipity', included: true },
-            { text: 'Voice Research Mode', included: true },
-            { text: 'Export Research Briefs', included: true },
-            { text: 'Priority email support', included: true },
-            { text: 'Dedicated support channel', included: false },
+            'Everything in Free',
+            'Higher daily limits',
+            'Priority email support',
         ],
     },
     {
         id: 'team',
         tier: '03',
         name: 'Team',
-        price: 49,
-        priceINR: 2100,
-        period: '/mo',
-        tagline: 'For labs and research groups',
-        description: 'Shared memory banks and collaborative knowledge graphs for your team.',
+        priceINR: MONTHLY_PRICE_INR.team,
+        description: 'For labs and research groups. Not on sale yet.',
         color: '#06b6d4',
         colorBg: 'rgba(6,182,212,0.06)',
         colorBorder: 'rgba(6,182,212,0.25)',
         icon: Users,
-        cta: 'Upgrade to Team',
-        razorpayPlanId: 'plan_team_monthly',
+        cta: 'Not available yet',
+        available: false,
         features: [
-            { text: 'Everything in Pro', included: true },
-            { text: 'Up to 10 team members', included: true },
-            { text: 'Shared memory banks', included: true },
-            { text: 'Collaborative knowledge graph', included: true },
-            { text: 'Team research sessions', included: true },
-            { text: 'Admin dashboard', included: true },
-            { text: 'Role-based access control', included: true },
-            { text: 'Conflict detection across team', included: true },
-            { text: 'Team analytics & insights', included: true },
-            { text: 'Priority support (24h SLA)', included: true },
-            { text: 'Onboarding call', included: true },
-            { text: 'Custom knowledge domains', included: true },
-            { text: 'Dedicated support channel', included: true },
-            { text: 'Self-hosted option', included: false },
+            'Everything in Pro',
+            'Shared memory banks',
+            'Collaborative knowledge graph',
+            'Admin dashboard',
+            'Team analytics',
         ],
     },
     {
         id: 'enterprise',
         tier: '04',
         name: 'Enterprise',
-        price: null,
         priceINR: null,
-        period: '',
-        tagline: 'For universities and corporates',
-        description: 'Self-hosted deployment, private LLM, dedicated vector DB, and SSO.',
+        description: 'For universities and companies with their own requirements. Tell us what you need.',
         color: '#a855f7',
         colorBg: 'rgba(168,85,247,0.06)',
         colorBorder: 'rgba(168,85,247,0.2)',
         icon: Building2,
-        cta: 'Contact Sales',
+        cta: 'Contact us',
         ctaLink: '/contact',
+        available: false,
         features: [
-            { text: 'Everything in Team', included: true },
-            { text: 'Unlimited team members', included: true },
-            { text: 'Self-hosted deployment', included: true },
-            { text: 'Private LLM integration', included: true },
-            { text: 'Dedicated vector database', included: true },
-            { text: 'SSO / SAML authentication', included: true },
-            { text: 'Custom data retention policies', included: true },
-            { text: 'SLA guarantees (99.9% uptime)', included: true },
-            { text: 'Dedicated account manager', included: true },
-            { text: 'Custom AI model fine-tuning', included: true },
-            { text: 'White-label options', included: true },
-            { text: 'On-site training & setup', included: true },
-            { text: 'Audit logs & compliance', included: true },
-            { text: 'Custom billing terms', included: true },
+            'Self-hosted deployment',
+            'SSO / SAML authentication',
+            'Custom data retention',
+            'Audit logs',
         ],
     },
 ];
 
 const FAQ = [
-    { q: 'Can I switch plans anytime?', a: 'Yes, you can upgrade or downgrade at any time. Upgrades take effect immediately. Downgrades take effect at the end of your billing cycle.' },
-    { q: 'Is my research data private?', a: 'Absolutely. Your memory bank, knowledge graph, and research sessions are completely private. We never train on your data. Enterprise plans support self-hosted deployments for maximum control.' },
-    { q: 'What payment methods are accepted?', a: 'We accept all major credit/debit cards, UPI, net banking, and wallets via Razorpay. All transactions are secured and encrypted.' },
-    { q: 'What happens to my data if I downgrade?', a: 'Your data is never deleted. If you exceed free tier limits after downgrading, read access is maintained but new additions are paused until you re-upgrade or prune.' },
-    { q: 'Is there a free trial for Pro?', a: 'New users get a 7-day free trial of Pro features automatically. No credit card required for the trial.' },
-    { q: 'How does the memory limit work?', a: 'Each memory chunk is one saved piece of knowledge (a web page summary, a note, a conversation insight). Free tier allows 100 chunks across 3 projects. Pro and above have no limit.' },
+    { q: 'Can I buy Pro or Team now?', a: 'No. Checkout is switched off and nothing can be charged. The prices shown are what we plan to charge once paid plans launch.' },
+    { q: 'What is limited on the free plan?', a: 'There is no cap on projects, memories or sessions. To keep the service usable for everyone, each account can make 300 AI requests and 15 Deep Research runs a day.' },
+    { q: 'Is there a free trial for Pro?', a: 'No, there is no trial, and none is needed: every feature that exists today is part of the free plan.' },
+    { q: 'How does annual billing work?', a: `A year will cost the same as ten months: ${formatINR(annualPrice(MONTHLY_PRICE_INR.pro))} for Pro and ${formatINR(annualPrice(MONTHLY_PRICE_INR.team))} for Team.` },
+    { q: 'Is my research data private?', a: 'Your projects, memories and sessions are only accessible to your account, and we do not train models on them. To answer you, questions and the relevant memories are sent to our AI providers (Groq and Cohere), and web searches go to a search provider.' },
 ];
 
 export default function PricingPage() {
     const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
-    const [paying, setPaying] = useState<string | null>(null);
     const [openFaq, setOpenFaq] = useState<number | null>(null);
-    const [toast, setToast] = useState<string | null>(null);
-    const [showUnderConstructionModal, setShowUnderConstructionModal] = useState(false);
+    const [showUnavailable, setShowUnavailable] = useState(false);
     const [userName, setUserName] = useState('');
 
     useEffect(() => {
@@ -192,35 +124,14 @@ export default function PricingPage() {
         });
     }, []);
 
-    const showToast = (msg: string) => {
-        setToast(msg);
-        setTimeout(() => setToast(null), 4000);
-    };
-
-    const loadRazorpay = () => new Promise<boolean>((resolve) => {
-        if (window.Razorpay) { resolve(true); return; }
-        const script = document.createElement('script');
-        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-        script.onload = () => resolve(true);
-        script.onerror = () => resolve(false);
-        document.body.appendChild(script);
-    });
-
-    const handleUpgrade = async (plan: typeof PLANS[0]) => {
-        if (!plan.priceINR || plan.priceINR === 0) return;
-        setShowUnderConstructionModal(true);
-    };
-
-    const annualDiscount = (price: number) => Math.round(price * 10 * 0.83); // 17% off
-
     return (
         <div style={{ background: '#08080a', minHeight: '100vh', fontFamily: "'Inter', sans-serif" }}>
-            {/* Under Construction Modal */}
+            {/* Checkout is unavailable */}
             <AnimatePresence>
-                {showUnderConstructionModal && (
+                {showUnavailable && (
                     <motion.div
                         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                        onClick={() => setShowUnderConstructionModal(false)}
+                        onClick={() => setShowUnavailable(false)}
                         style={{
                             position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
                             background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(8px)',
@@ -237,18 +148,18 @@ export default function PricingPage() {
                                 position: 'relative',
                             }}
                         >
-                            <button onClick={() => setShowUnderConstructionModal(false)}
+                            <button onClick={() => setShowUnavailable(false)}
                                 style={{ position: 'absolute', top: 16, right: 16, background: 'transparent', border: 'none', color: '#666', cursor: 'pointer' }}>
                                 <X size={20} />
                             </button>
                             <div style={{ width: 56, height: 56, borderRadius: 28, background: 'rgba(232,62,140,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
                                 <Zap size={28} style={{ color: '#E83E8C' }} />
                             </div>
-                            <h3 style={{ fontSize: 22, fontWeight: 700, color: '#fff', marginBottom: 12 }}>Under Construction</h3>
+                            <h3 style={{ fontSize: 22, fontWeight: 700, color: '#fff', marginBottom: 12 }}>Paid plans are not available yet</h3>
                             <p style={{ fontSize: 15, color: '#aaa', lineHeight: 1.6, margin: 0 }}>
-                                Sorry {userName ? <span style={{ color: '#fff', fontWeight: 600 }}>{userName}</span> : 'there'}, the pricing is still under construction and we will get back to you soon.
+                                {userName ? <><span style={{ color: '#fff', fontWeight: 600 }}>{userName}</span>, checkout</> : 'Checkout'} is not open and you cannot be charged. Every feature that exists today is free to use in the meantime.
                             </p>
-                            <button onClick={() => setShowUnderConstructionModal(false)}
+                            <button onClick={() => setShowUnavailable(false)}
                                 style={{
                                     marginTop: 24, width: '100%', padding: '12px 0', borderRadius: 10,
                                     background: '#fff', color: '#000', fontSize: 14, fontWeight: 600,
@@ -293,7 +204,7 @@ export default function PricingPage() {
                         background: 'rgba(232,62,140,0.08)', marginBottom: 20,
                     }}>
                         <Star size={11} style={{ color: '#E83E8C' }} />
-                        <span style={{ fontSize: 11, fontWeight: 600, color: '#E83E8C', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Simple, Transparent Pricing</span>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: '#E83E8C', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Free during the preview</span>
                     </div>
                     <h1 style={{ fontSize: 'clamp(36px, 5vw, 58px)', fontWeight: 800, color: '#fff', letterSpacing: '-0.04em', lineHeight: 1.08, margin: '0 0 16px' }}>
                         Research intelligence,<br />
@@ -302,7 +213,7 @@ export default function PricingPage() {
                         </span>
                     </h1>
                     <p style={{ fontSize: 16, color: 'rgba(255,255,255,0.4)', maxWidth: 480, margin: '0 auto 36px', lineHeight: 1.7 }}>
-                        Start free. Upgrade when you're ready. No hidden fees, no surprise charges.
+                        Everything is free today. Paid plans are planned at the prices below and cannot be bought yet.
                     </p>
 
                     {/* Billing toggle */}
@@ -320,7 +231,7 @@ export default function PricingPage() {
                                     color: billingCycle === c ? '#09090b' : 'rgba(255,255,255,0.45)',
                                 }}>
                                 {c === 'monthly' ? 'Monthly' : 'Annual'}
-                                {c === 'annual' && <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: billingCycle === 'annual' ? '#16a34a' : '#6ee7b7', background: billingCycle === 'annual' ? 'rgba(22,163,74,0.12)' : 'rgba(110,231,183,0.12)', padding: '2px 6px', borderRadius: 4 }}>-17%</span>}
+                                {c === 'annual' && <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: billingCycle === 'annual' ? '#16a34a' : '#6ee7b7', background: billingCycle === 'annual' ? 'rgba(22,163,74,0.12)' : 'rgba(110,231,183,0.12)', padding: '2px 6px', borderRadius: 4 }}>-{ANNUAL_DISCOUNT_PERCENT}%</span>}
                             </button>
                         ))}
                     </div>
@@ -330,7 +241,6 @@ export default function PricingPage() {
                 <div style={{ maxWidth: 1200, margin: '0 auto', padding: '0 24px 80px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(270px, 1fr))', gap: 20 }}>
                     {PLANS.map((plan, i) => {
                         const Icon = plan.icon;
-                        const isPaying = paying === plan.id;
                         return (
                             <motion.div key={plan.id}
                                 initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.08 }}
@@ -348,7 +258,7 @@ export default function PricingPage() {
                                         position: 'absolute', top: 16, right: 16,
                                         background: plan.color, color: '#fff', fontSize: 10,
                                         fontWeight: 700, padding: '3px 10px', borderRadius: 20, letterSpacing: '0.06em',
-                                    }}>MOST POPULAR</div>
+                                    }}>PLANNED</div>
                                 )}
 
                                 {/* Card Header */}
@@ -368,9 +278,9 @@ export default function PricingPage() {
 
                                     {/* Price */}
                                     <div style={{ marginBottom: 8 }}>
-                                        {plan.price === null ? (
+                                        {plan.priceINR === null ? (
                                             <div style={{ fontSize: 36, fontWeight: 800, color: '#fff', letterSpacing: '-0.04em' }}>Custom</div>
-                                        ) : plan.price === 0 ? (
+                                        ) : plan.priceINR === 0 ? (
                                             <div style={{ display: 'flex', alignItems: 'baseline', gap: 2 }}>
                                                 <span style={{ fontSize: 36, fontWeight: 800, color: '#fff', letterSpacing: '-0.04em' }}>₹0</span>
                                                 <span style={{ fontSize: 13, color: 'rgba(255,255,255,0.35)' }}>/mo</span>
@@ -379,13 +289,13 @@ export default function PricingPage() {
                                             <div>
                                                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 2 }}>
                                                     <span style={{ fontSize: 36, fontWeight: 800, color: '#fff', letterSpacing: '-0.04em' }}>
-                                                        ₹{billingCycle === 'annual' ? Math.round(annualDiscount(plan.priceINR!) / 12) : plan.priceINR}
+                                                        {formatINR(billingCycle === 'annual' ? Math.round(annualPrice(plan.priceINR) / 12) : plan.priceINR)}
                                                     </span>
                                                     <span style={{ fontSize: 13, color: 'rgba(255,255,255,0.35)' }}>/mo</span>
                                                 </div>
                                                 {billingCycle === 'annual' && (
                                                     <div style={{ fontSize: 11, color: '#6ee7b7', marginTop: 3 }}>
-                                                        ₹{annualDiscount(plan.priceINR!)} billed annually · 2 months free
+                                                        {formatINR(annualPrice(plan.priceINR))} billed annually · 2 months free
                                                     </div>
                                                 )}
                                             </div>
@@ -397,23 +307,22 @@ export default function PricingPage() {
                                 {/* Features */}
                                 <div style={{ padding: '20px 28px', flex: 1 }}>
                                     <div style={{ fontSize: 10, fontWeight: 700, color: 'rgba(255,255,255,0.3)', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 12 }}>
-                                        What&apos;s included
+                                        {plan.available ? <>What&apos;s included</> : 'Planned'}
                                     </div>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
                                         {plan.features.map((f, fi) => (
-                                            <div key={fi} style={{ display: 'flex', alignItems: 'flex-start', gap: 9, opacity: f.included ? 1 : 0.35 }}>
+                                            <div key={fi} style={{ display: 'flex', alignItems: 'flex-start', gap: 9 }}>
                                                 <div style={{
                                                     width: 16, height: 16, borderRadius: 5, flexShrink: 0, marginTop: 1,
                                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                    background: f.included ? `${plan.color}20` : 'rgba(255,255,255,0.04)',
-                                                    border: `1px solid ${f.included ? plan.color + '40' : 'rgba(255,255,255,0.08)'}`,
+                                                    background: `${plan.color}20`, border: `1px solid ${plan.color}40`,
                                                 }}>
-                                                    {f.included
+                                                    {plan.available
                                                         ? <Check size={9} style={{ color: plan.color }} strokeWidth={3} />
-                                                        : <X size={9} style={{ color: 'rgba(255,255,255,0.3)' }} strokeWidth={2.5} />
+                                                        : <Clock size={9} style={{ color: plan.color }} strokeWidth={2.5} />
                                                     }
                                                 </div>
-                                                <span style={{ fontSize: 12.5, color: f.included ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.3)', lineHeight: 1.4 }}>{f.text}</span>
+                                                <span style={{ fontSize: 12.5, color: plan.available ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.5)', lineHeight: 1.4 }}>{f}</span>
                                             </div>
                                         ))}
                                     </div>
@@ -433,40 +342,22 @@ export default function PricingPage() {
                                             {plan.cta} <ArrowRight size={14} />
                                         </Link>
                                     ) : (
-                                        <button onClick={() => handleUpgrade(plan)} disabled={isPaying}
+                                        <button onClick={() => setShowUnavailable(true)}
                                             style={{
                                                 display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
                                                 width: '100%', padding: '11px 0', borderRadius: 10, fontSize: 13.5, fontWeight: 600,
-                                                border: 'none', cursor: isPaying ? 'not-allowed' : 'pointer', transition: 'all 0.2s',
+                                                border: 'none', cursor: 'pointer', transition: 'all 0.2s',
                                                 background: plan.popular ? plan.color : 'transparent',
                                                 color: plan.popular ? '#fff' : plan.color,
                                                 outline: plan.popular ? 'none' : `1px solid ${plan.color}60`,
-                                                opacity: isPaying ? 0.7 : 1,
                                             }}>
-                                            {isPaying ? 'Processing…' : <>{plan.cta} <ArrowRight size={14} /></>}
+                                            {plan.cta}
                                         </button>
                                     )}
                                 </div>
                             </motion.div>
                         );
                     })}
-                </div>
-
-                {/* Trust bar */}
-                <div style={{ borderTop: '1px solid rgba(255,255,255,0.05)', borderBottom: '1px solid rgba(255,255,255,0.05)', padding: '20px 24px', textAlign: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 32, flexWrap: 'wrap' }}>
-                        {[
-                            { icon: '🔒', text: 'Secured by Razorpay' },
-                            { icon: '🔄', text: 'Cancel anytime' },
-                            { icon: '🇮🇳', text: 'GST compliant invoices' },
-                            { icon: '🌐', text: 'Also billed in USD' },
-                        ].map(({ icon, text }) => (
-                            <div key={text} style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, color: 'rgba(255,255,255,0.35)' }}>
-                                <span>{icon}</span>
-                                <span>{text}</span>
-                            </div>
-                        ))}
-                    </div>
                 </div>
 
                 {/* Compare section */}
@@ -538,7 +429,7 @@ export default function PricingPage() {
                     }}>
                         <h3 style={{ fontSize: 28, fontWeight: 800, color: '#fff', letterSpacing: '-0.03em', margin: '0 0 10px' }}>Still deciding?</h3>
                         <p style={{ fontSize: 14, color: 'rgba(255,255,255,0.4)', margin: '0 0 28px', lineHeight: 1.6 }}>
-                            Start free — upgrade whenever you hit a wall. Our team is happy to help you find the right plan.
+                            Start free, and tell us what you would need from a paid plan.
                         </p>
                         <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
                             <Link href="/auth" style={{
@@ -568,21 +459,6 @@ export default function PricingPage() {
                     </div>
                 </footer>
             </div>
-
-            {/* Toast */}
-            <AnimatePresence>
-                {toast && (
-                    <motion.div initial={{ opacity: 0, y: 40 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }}
-                        style={{
-                            position: 'fixed', bottom: 28, left: '50%', transform: 'translateX(-50%)',
-                            background: '#1a1a1f', border: '1px solid rgba(255,255,255,0.15)', color: '#fff',
-                            padding: '12px 24px', borderRadius: 12, fontSize: 13.5, maxWidth: 480,
-                            textAlign: 'center', zIndex: 100, boxShadow: '0 4px 40px rgba(0,0,0,0.5)',
-                        }}>
-                        {toast}
-                    </motion.div>
-                )}
-            </AnimatePresence>
         </div>
     );
 }

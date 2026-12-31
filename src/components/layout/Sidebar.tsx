@@ -64,14 +64,7 @@ export default function Sidebar() {
         ? user.full_name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()
         : user?.email?.slice(0, 2).toUpperCase() || 'SG';
 
-    const graphHref = (() => {
-        if (lastProjectId) return `/dashboard/graph/${lastProjectId}`;
-        try {
-            const local = JSON.parse(localStorage.getItem('claribb_local_projects') || '[]');
-            if (local.length > 0) return `/dashboard/graph/${local[0].id}`;
-        } catch { /* ignore */ }
-        return '/dashboard/projects';
-    })();
+    const graphHref = lastProjectId ? `/dashboard/graph/${lastProjectId}` : '/dashboard/projects';
 
     const isGraphActive = pathname.startsWith('/dashboard/graph');
 

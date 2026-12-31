@@ -18,7 +18,7 @@
 
 🎬 **[Watch Demo Video](https://drive.google.com/file/d/1uDnGTOHsN6e65ROc4-BPSzwYsmc-TOee/view?usp=sharing)**
 
-Claribb.AI is a persistent, memory-driven AI research workspace that **remembers everything** across sessions, surfaces relevant context automatically, and deploys 4 specialized agents in parallel on every query.
+Claribb.AI is a persistent, memory-driven AI research workspace that **remembers everything** across sessions, surfaces relevant context automatically, and runs a team of 5 specialized agents on your questions.
 
 > _The AI that never forgets your research._
 
@@ -28,9 +28,9 @@ Claribb.AI is a persistent, memory-driven AI research workspace that **remembers
 
 | Feature | Description |
 |---|---|
-| **Persistent Semantic Memory** | Every conversation is chunked, embedded with `text-embedding-3-small`, and stored in pgvector. Claribb.AI retrieves the right memories for every question. |
-| **4-Agent Orchestration** | Recall · Explorer · Critique · Connector — all run in parallel on every message |
-| **Session Continuity** | Each session is summarized by GPT-4o-mini. Open questions carry forward to the next session. |
+| **Persistent Semantic Memory** | Answers, notes and web pages are chunked, embedded with Cohere `embed-multilingual-v3.0` (English, Hindi, Hinglish and more), and stored in pgvector. Relevant memories are retrieved for every question. |
+| **5-Agent Orchestration** | Recall runs first; Explorer, Critique, Connector and Conflict Detector then run in parallel when they have something to work with |
+| **Session Continuity** | Conversations are saved as you go. Ending a session summarizes it, and its open questions carry forward to the next one. |
 | **Knowledge Graph** | Concepts and relationships are auto-extracted and visualized in an interactive React Flow graph |
 | **Research Digests** | Proactive AI insights: new connections, detected gaps, open questions |
 | **Streaming Responses** | Real-time SSE streaming with per-agent status indicators |
@@ -41,34 +41,22 @@ Claribb.AI is a persistent, memory-driven AI research workspace that **remembers
 ## 🏗 Architecture
 
 ```
-User Message
+User message ── saved to the session first
     │
     ▼
-┌─────────────────────────────────────────┐
-│         Agent Orchestrator              │
-│  ┌──────────┐  ┌──────────┐            │
-│  │  RECALL  │  │ EXPLORER │  (parallel) │
-│  │ pgvector │  │ web srch │            │
-│  └──────────┘  └──────────┘            │
-│  ┌──────────┐  ┌──────────┐            │
-│  │ CRITIQUE │  │CONNECTOR │  (parallel) │
-│  │ counter  │  │ concept  │            │
-│  │ -args    │  │ linking  │            │
-│  └──────────┘  └──────────┘            │
-└─────────────────────────────────────────┘
+Recall (pgvector similarity search)
+    │
+    ▼  in parallel
+Explorer · Critique · Connector · Conflict Detector
     │
     ▼
-GPT-4o-mini (with rich context bundle)
+Groq chat model with the combined context ── SSE stream ──▶ browser
     │
-    ▼
-SSE Stream → Frontend
-    │
-    ▼
-Post-processing (async):
-  • Store response as memory chunk
-  • Extract + upsert concepts & relationships
-  • Update session message count
+    ▼  before the stream closes
+Save the answer · store it as memory · update the knowledge graph
 ```
+
+The last two steps can be switched off in Settings. The interface reports what was actually stored.
 
 ---
 
@@ -76,8 +64,9 @@ Post-processing (async):
 
 - **Frontend**: Next.js 15 (App Router), React 19, Framer Motion, React Flow
 - **Backend**: Next.js API Routes (Node.js runtime), Server-Sent Events
-- **AI**: Groq (llama-3.3-70b-versatile), Cohere (embeddings)
-- **Database**: Supabase (PostgreSQL + RLS + Realtime)
+- **Chat and agents**: Groq, model set by `GROQ_MODEL` (default `openai/gpt-oss-20b`)
+- **Embeddings**: Cohere `embed-multilingual-v3.0`
+- **Database**: Supabase (PostgreSQL + pgvector + RLS + Realtime)
 - **Auth**: Supabase Auth
 - **Styling**: Custom CSS variables (dark theme)
 
@@ -92,26 +81,25 @@ npm install
 
 ### 2. Set up environment variables
 ```bash
-cp .env.local.example .env.local
-# Fill in your Supabase and AI API keys
+cp .env.example .env.local
 ```
 
-Contact form delivery also requires an SMTP account. Add these server-only variables to `.env.local` and your deployment settings:
+Fill in the Supabase, Groq and Cohere keys; the file explains the optional ones. The contact form needs the `SMTP_*` values and delivers to `CONTACT_EMAIL`. For Gmail, use an app password.
+
+### 3. Set up the Supabase database
+1. Create a project at [supabase.com](https://supabase.com)
+2. Run `supabase/complete_setup.sql` in the **SQL Editor**
+
+That one file creates everything: the pgvector extension, tables, functions, row level security, triggers and Realtime. It can be run again safely, and **it is also the migration for databases created with an earlier version**: it converts the old text `embedding` column and replaces the recursive policies that broke live chat. The other files in `supabase/` are kept for reference.
+
+After upgrading an existing database, embed the stored memories again. Until then, older ones are not found by memory search:
 
 ```bash
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_SECURE=false
-SMTP_USER=your-sender@gmail.com
-SMTP_PASSWORD=your-gmail-app-password
-SMTP_FROM=your-sender@gmail.com
+npm run memories:reembed -- --dry-run   # count only
+npm run memories:reembed
 ```
 
-Contact submissions are delivered to `4434sujal@gmail.com`. For Gmail, use an app password rather than your normal account password.
-
-### 3. Set up Supabase database
-1. Create a new Supabase project at [supabase.com](https://supabase.com)
-2. Run `supabase/complete_setup.sql` in the **SQL Editor** (creates all tables, RLS policies, and triggers in one shot — no pgvector extension required)
+There is deliberately no HTTP endpoint for database setup.
 
 ### 4. Run locally
 ```bash
@@ -119,6 +107,19 @@ npm run dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000)
+
+### 5. Checks
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+
+The tests need no keys or network. They run the SQL files and the API routes against an in-process Postgres with pgvector. CI runs the same four checks.
+
+### Optional: demo account
+`POST /api/demo-login` signs visitors in to a shared demo account. It is off by default. To use it, create an account, run `npm run demo:rotate -- <email>`, and set `DEMO_LOGIN_ENABLED=true` and `DEMO_USER_ID`. The demo account cannot delete projects, change settings, or use collab servers.
 
 ---
 
@@ -138,33 +139,38 @@ Open [http://localhost:3000](http://localhost:3000)
 
 ## 🔌 API Routes
 
+Every route requires a signed-in user and checks ownership or membership, except those marked public. AI features share a per-user allowance of 20 requests a minute and 300 a day.
+
 | Endpoint | Method | Description |
 |---|---|---|
 | `/api/chat` | POST | Streaming chat with agent orchestration |
-| `/api/memory` | GET/POST | Memory retrieval and storage |
-| `/api/projects` | GET/POST/DELETE | Project CRUD |
-| `/api/sessions` | GET/POST/PATCH | Session management + AI summarization |
-| `/api/graph` | GET | Knowledge graph nodes + edges |
-| `/api/digest` | GET/POST | Proactive research digest generation |
-| `/api/servers` | GET/POST/PATCH | Collab server management |
-| `/api/servers/[serverId]/chat` | POST | Group AI chat in a collab server |
-| `/api/servers/[serverId]/messages` | GET/POST | Server message history |
+| `/api/memory` | GET/POST | Memory search; add a note or web page |
+| `/api/projects` | GET/POST/DELETE | Projects |
+| `/api/projects/metrics` | GET | Memory, session and concept counts, and the depth score |
+| `/api/sessions` | GET/POST/PUT/PATCH | List, open or resume, save messages, end with a summary |
+| `/api/graph`, `/api/graph/node` | GET | Knowledge graph, and details of one concept |
+| `/api/digest` | GET/POST | Research digest |
+| `/api/deep-research` | POST | Multi-step web research (5 an hour, 15 a day) |
+| `/api/brief`, `/api/hypotheses`, `/api/steelman`, `/api/serendipity` | POST | Research tools |
+| `/api/evolution`, `/api/predict` | GET | Belief evolution and trajectory, from completed sessions |
+| `/api/settings` | GET/PATCH | Profile and preferences |
+| `/api/servers`, `/api/servers/join` | GET/POST/PATCH | Collab servers |
+| `/api/servers/[serverId]/messages` | GET/POST | Message history (paginated) and sending |
+| `/api/servers/[serverId]/chat` | POST | Group AI chat |
+| `/api/chat-demo`, `/api/contact`, `/api/discover` | | Public; the first two are rate limited |
+| `/api/payments/*` | POST | Switched off, see [docs/PAYMENTS.md](docs/PAYMENTS.md) |
 
 ---
 
-## 🤖 The 4 Agents
+## 🤖 The 5 Agents
 
-### 🔵 Recall Agent
-Searches your semantic memory bank using cosine similarity. Retrieves the top-8 most relevant memory chunks from your project's store.
+- **Recall** searches the project's memories by cosine similarity and returns up to 8 with a similarity of at least 0.40.
+- **Explorer** searches the web (Tavily, or DuckDuckGo without a key) unless memory already covers the question well (similarity above 0.55).
+- **Critique** identifies counterarguments, assumptions and knowledge gaps. Runs when **Critique Mode** is on.
+- **Connector** looks for non-obvious links between your existing concepts.
+- **Conflict Detector** compares closely related memories with new findings and points out contradictions.
 
-### 🟦 Explorer Agent
-When recall confidence is below 0.72, triggers a web search (Tavily API) to augment with fresh information.
-
-### 🟡 Critique Agent
-Identifies counterarguments, assumptions, and knowledge gaps in your query. Especially useful in **Critique Mode**.
-
-### 🟢 Connector Agent
-Uses your existing concepts to find non-obvious connections between ideas across different research sessions.
+The thresholds are in `src/lib/memory/thresholds.ts`.
 
 ---
 
@@ -175,6 +181,6 @@ Built to solve the fragmented knowledge problem and connect AI researchers — a
 Key innovations:
 - **Compound memory**: the system gets more intelligent the more you use it
 - **Session continuity**: open questions carry forward automatically
-- **Parallel agents**: all 4 agents run simultaneously, not sequentially
+- **Parallel agents**: once memory is recalled, the other agents run at the same time
 - **Knowledge graph auto-building**: concepts extracted from every conversation
 - **Collaborative research**: real-time collab servers with group AI assistance

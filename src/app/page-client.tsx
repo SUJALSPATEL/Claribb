@@ -481,8 +481,8 @@ const FAQ_ITEMS = [
     },
     {
         q: 'Which AI models power CLARIBB?',
-        a: 'CLARIBB is model-agnostic. It currently runs on Groq (for low-latency inference), with support for OpenAI and Cohere. The memory and orchestration layer is fully independent of the underlying LLM.',
-        tags: ['Groq', 'OpenAI', 'Cohere', 'model-agnostic'],
+        a: 'Chat, agents and summaries run on an open-weight model hosted by Groq (gpt-oss-20b by default). Memory search uses Cohere\'s multilingual embedding model, which also covers Hindi.',
+        tags: ['Groq', 'gpt-oss-20b', 'Cohere', 'multilingual'],
     },
     {
         q: 'How is this different from ChatGPT or Perplexity?',
@@ -491,12 +491,12 @@ const FAQ_ITEMS = [
     },
     {
         q: 'Is my research data private and secure?',
-        a: 'Your memory graph and research history are stored privately per user account. We do not train on your data or share it with third parties. Enterprise plans include dedicated isolated storage.',
-        tags: ['privacy', 'data security', 'enterprise', 'isolation'],
+        a: 'Your memory graph and research history are stored privately per user account. We do not train models on your data. To answer you, questions and the relevant memories are sent to our AI providers (Groq and Cohere), and web searches go to a search provider.',
+        tags: ['privacy', 'data security', 'isolation'],
     },
     {
         q: 'Can I use CLARIBB for team or collaborative research?',
-        a: 'Currently CLARIBB is optimised for individual researchers with their own persistent memory graph. Team workspaces with shared knowledge graphs are on the roadmap for Q3 2026.',
+        a: 'Collab servers give a group a shared live chat with the AI assistant. Memory and knowledge graphs belong to individual accounts; shared ones are planned but not available yet.',
         tags: ['individual', 'team', 'roadmap', 'collaboration'],
     },
 ];
@@ -582,7 +582,7 @@ function FAQSection() {
 /* ── Pipeline flow animation ─────────────── */
 const PIPELINE_STEPS = [
     { n: '01', icon: Cpu, title: 'Query arrives', desc: 'Intent understood. Context from every past session loaded instantly.', color: '#A78BD4' },
-    { n: '02', icon: Activity, title: '5 agents activate', desc: 'Recall, Explorer, Critique, Connector, Conflict Detector — all run in parallel.', color: '#72B8CC' },
+    { n: '02', icon: Activity, title: '5 agents activate', desc: 'Recall searches your memory, then Explorer, Critique, Connector and Conflict Detector work in parallel.', color: '#72B8CC' },
     { n: '03', icon: GitBranch, title: 'Synthesis happens', desc: 'Results merge. Memory graph updates. New relationships extracted.', color: '#C47AA0' },
     { n: '04', icon: Sparkles, title: 'Deep answer', desc: 'Response grounded in your full history. Knowledge compounds.', color: '#9BBFA8' },
 ];
@@ -980,7 +980,7 @@ function DemoSearchBar() {
                             </div>
                             <h3 className="font-bold text-[20px] mb-2" style={{ letterSpacing: '-0.02em' }}>You&apos;ve used your free searches</h3>
                             <p className="text-[14px] leading-relaxed mb-6" style={{ color: 'rgba(255,255,255,0.45)' }}>
-                                Create a free account to unlock unlimited research sessions, persistent memory, and all 4 CLARIBB agents.
+                                Create a free account for research sessions with persistent memory, a knowledge graph, and all 5 CLARIBB agents.
                             </p>
                             <div className="flex flex-col gap-3">
                                 <Link href="/auth"
@@ -1111,7 +1111,7 @@ export default function LandingPage() {
                         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.42 }}
                             className="flex flex-wrap items-center gap-2">
                             <span className="text-[12px] font-light" style={{ color: C.faint }}>Works with</span>
-                            {['Groq', 'Cohere', 'pgvector', 'OpenAI'].map(t => (
+                            {['Groq', 'Cohere', 'pgvector', 'Supabase'].map(t => (
                                 <span key={t} className="text-[11px] px-2.5 py-1 rounded-md font-medium"
                                     style={{ background: 'rgba(255,255,255,0.05)', color: C.sec, border: `1px solid ${C.border}` }}>{t}</span>
                             ))}
@@ -1172,7 +1172,7 @@ export default function LandingPage() {
                         <h2 style={{ fontSize: 'clamp(42px,5.5vw,64px)', fontWeight: 800, letterSpacing: '-0.035em', lineHeight: 1.05, marginBottom: 16 }}>
                             Five <em style={{ color: '#BD93F9', fontStyle: 'italic', fontWeight: 800 }}>specialists</em>.<br />One unified mind.
                         </h2>
-                        <p style={{ fontSize: 16, fontWeight: 300, maxWidth: 540, margin: '0 auto', color: C.sec, lineHeight: 1.72 }}>Every query activates all five agents simultaneously. They compete, collaborate, and synthesize — producing answers no single model can match.</p>
+                        <p style={{ fontSize: 16, fontWeight: 300, maxWidth: 540, margin: '0 auto', color: C.sec, lineHeight: 1.72 }}>Recall searches your memory first. The others then work in parallel, and their findings are combined into one answer.</p>
                     </FadeUp>
                     <AgentSpreadCards />
                 </div>

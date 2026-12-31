@@ -49,13 +49,8 @@ export default function GroupsPage() {
         setMapping(loadMapping());
         fetch('/api/projects')
             .then(r => r.json())
-            .then(d => {
-                const apiProjects = d.projects || [];
-                let local: Project[] = [];
-                try { local = JSON.parse(localStorage.getItem('claribb_local_projects') || '[]'); } catch { /* */ }
-                const apiIds = new Set(apiProjects.map((p: Project) => p.id));
-                setProjects([...apiProjects, ...local.filter((p: Project) => !apiIds.has(p.id))]);
-            })
+            .then(d => setProjects(d.projects || []))
+            .catch(err => console.error('[groups]', err))
             .finally(() => setLoading(false));
     }, []);
 

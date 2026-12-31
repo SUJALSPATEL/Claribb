@@ -2,41 +2,18 @@
 
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { User, Bell, Shield, Database, Loader2, CheckCircle } from 'lucide-react';
-import { createClientSupabaseClient } from '@/lib/supabase/client';
+import { User, Shield, Database, Loader2, CheckCircle } from 'lucide-react';
+import type { Preferences } from '@/lib/settings/preferences';
 
-export default function SettingsPage() {
-    const [user, setUser] = useState<{ email: string; full_name?: string } | null>(null);
-    const [name, setName] = useState('');
-    const [domain, setDomain] = useState('');
-    const [saving, setSaving] = useState(false);
-    const [saved, setSaved] = useState(false);
-    const supabase = createClientSupabaseClient();
+const MEMORY_SWITCHES: Array<{ key: keyof Preferences; title: string; description: string }> = [
+    { key: 'autoSaveMemory', title: 'Auto-save chat responses', description: 'Store CLARIBB answers as memory chunks' },
+    { key: 'autoExtractConcepts', title: 'Auto-extract concepts', description: 'Build knowledge graph from conversations' },
+];
 
-    useEffect(() => {
-        supabase.auth.getUser().then(({ data: { user } }) => {
-            if (user) {
-                setUser({ email: user.email || '', full_name: user.user_metadata?.full_name });
-                setName(user.user_metadata?.full_name || '');
-                setDomain(user.user_metadata?.research_domain || '');
-            }
-        });
-    }, [supabase]);
-
-    const handleSave = async () => {
-        setSaving(true);
-        try {
-            await supabase.auth.updateUser({ data: { full_name: name, research_domain: domain } });
-            setSaved(true);
-            setTimeout(() => setSaved(false), 3000);
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const Section = ({ icon: Icon, title, color, children }: {
-        icon: React.ElementType; title: string; color: string; children: React.ReactNode;
-    }) => (
+function Section({ icon: Icon, title, color, children }: {
+    icon: React.ElementType; title: string; color: string; children: React.ReactNode;
+}) {
+    return (
         <div className="p-6 rounded-2xl mb-6" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
             <div className="flex items-center gap-3 mb-5">
                 <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ background: `${color}15`, border: `1px solid ${color}30` }}>
@@ -47,6 +24,55 @@ export default function SettingsPage() {
             {children}
         </div>
     );
+}
+
+export default function SettingsPage() {
+    const [email, setEmail] = useState('');
+    const [name, setName] = useState('');
+    const [domain, setDomain] = useState('');
+    const [preferences, setPreferences] = useState<Preferences | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [saved, setSaved] = useState(false);
+    const [error, setError] = useState('');
+
+    useEffect(() => {
+        fetch('/api/settings')
+            .then(async res => {
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error);
+                setEmail(data.email);
+                setName(data.fullName);
+                setDomain(data.researchDomain);
+                setPreferences(data.preferences);
+            })
+            .catch(err => {
+                console.error('[settings]', err);
+                setError('Your settings could not be loaded. Reload the page to try again.');
+            });
+    }, []);
+
+    const handleSave = async () => {
+        if (!preferences) return;
+        setSaving(true);
+        setSaved(false);
+        setError('');
+        try {
+            const res = await fetch('/api/settings', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ fullName: name, researchDomain: domain, preferences }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            setPreferences(data.preferences);
+            setSaved(true);
+            setTimeout(() => setSaved(false), 3000);
+        } catch (err) {
+            setError(err instanceof Error && err.message ? err.message : 'Your settings could not be saved.');
+        } finally {
+            setSaving(false);
+        }
+    };
 
     return (
         <div className="p-8 max-w-2xl mx-auto">
@@ -72,7 +98,7 @@ export default function SettingsPage() {
                         <label className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Email</label>
                         <input
                             type="email"
-                            value={user?.email || ''}
+                            value={email}
                             disabled
                             className="w-full px-4 py-3 rounded-xl text-sm opacity-50 cursor-not-allowed"
                             style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
@@ -97,28 +123,30 @@ export default function SettingsPage() {
 
             <Section icon={Database} title="Memory & Storage" color="#06b6d4">
                 <div className="space-y-4">
-                    <div className="flex items-center justify-between p-4 rounded-xl" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
-                        <div>
-                            <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>Auto-save chat responses</p>
-                            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>Store CLARIBB answers as memory chunks</p>
-                        </div>
-                        <div className="w-10 h-6 rounded-full flex items-center px-1 cursor-pointer" style={{ background: 'var(--accent)' }}>
-                            <div className="w-4 h-4 rounded-full bg-white ml-auto transition-all" />
-                        </div>
-                    </div>
-                    <div className="flex items-center justify-between p-4 rounded-xl" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
-                        <div>
-                            <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>Auto-extract concepts</p>
-                            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>Build knowledge graph from conversations</p>
-                        </div>
-                        <div className="w-10 h-6 rounded-full flex items-center px-1 cursor-pointer" style={{ background: 'var(--accent)' }}>
-                            <div className="w-4 h-4 rounded-full bg-white ml-auto transition-all" />
-                        </div>
-                    </div>
+                    {MEMORY_SWITCHES.map(({ key, title, description }) => {
+                        const on = preferences?.[key] ?? false;
+                        return (
+                            <div key={key} className="flex items-center justify-between p-4 rounded-xl" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+                                <div>
+                                    <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{title}</p>
+                                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{description}</p>
+                                </div>
+                                <button type="button" role="switch" aria-checked={on} aria-label={title} disabled={!preferences}
+                                    onClick={() => setPreferences(current => current && { ...current, [key]: !current[key] })}
+                                    className="w-10 h-6 rounded-full flex items-center px-1 shrink-0 transition-colors disabled:opacity-40"
+                                    style={{ background: on ? 'var(--accent)' : 'rgba(255,255,255,0.12)' }}>
+                                    <span className={`w-4 h-4 rounded-full bg-white transition-all ${on ? 'ml-auto' : ''}`} />
+                                </button>
+                            </div>
+                        );
+                    })}
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        Applies to new answers. Conversations themselves are always saved to their session.
+                    </p>
                 </div>
             </Section>
 
-            <Section icon={Shield} title="AI Agents (5 Active)" color="#10b981">
+            <Section icon={Shield} title="AI Agents" color="#10b981">
                 <div className="space-y-3">
                     {[
                         { name: 'Recall Agent', desc: 'Searches your semantic memory for relevant context', color: '#6366f1' },
@@ -135,7 +163,6 @@ export default function SettingsPage() {
                                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{agent.desc}</p>
                                 </div>
                             </div>
-                            <span className="text-xs px-2 py-0.5 rounded-full font-medium" style={{ background: `${agent.color}15`, color: agent.color }}>Active</span>
                         </div>
                     ))}
                 </div>
@@ -144,14 +171,15 @@ export default function SettingsPage() {
             <div className="flex items-center gap-4">
                 <button
                     onClick={handleSave}
-                    disabled={saving}
+                    disabled={saving || !preferences}
                     className="flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold text-white transition-all hover:scale-105 disabled:opacity-50"
                     style={{ background: 'linear-gradient(135deg, #6366f1, #4f46e5)', boxShadow: '0 0 20px rgba(99,102,241,0.35)' }}
                 >
                     {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : saved ? <CheckCircle className="w-4 h-4" /> : null}
                     {saved ? 'Saved!' : saving ? 'Saving...' : 'Save Changes'}
                 </button>
-                {saved && <span className="text-sm" style={{ color: '#10b981' }}>✓ Profile updated</span>}
+                {saved && <span className="text-sm" style={{ color: '#10b981' }}>✓ Settings updated</span>}
+                {error && <span role="alert" className="text-sm" style={{ color: '#fca5a5' }}>{error}</span>}
             </div>
         </div>
     );
