@@ -9,7 +9,9 @@ export function chunkText(
     overlap: number = 320        // ~80 tokens
 ): string[] {
     const chunks: string[] = [];
-    const sentences = splitIntoSentences(text);
+    // A "sentence" can exceed a whole chunk when text has no usable punctuation. The
+    // embedding model would silently ignore the excess, so split it.
+    const sentences = splitIntoSentences(text).flatMap(sentence => splitLong(sentence, chunkSize));
 
     let currentChunk = '';
 
@@ -24,18 +26,30 @@ export function chunkText(
         }
     }
 
-    if (currentChunk.trim().length > 50) {
+    // Drop a short leftover only when there is other content to stand for the text.
+    if (currentChunk.trim().length > 50 || (chunks.length === 0 && currentChunk.trim())) {
         chunks.push(currentChunk.trim());
     }
 
-    return chunks.filter(c => c.length > 30);
+    return chunks;
+}
+
+function splitLong(sentence: string, maxLength: number): string[] {
+    const parts: string[] = [];
+    while (sentence.length > maxLength) {
+        const space = sentence.lastIndexOf(' ', maxLength);
+        const end = space > 0 ? space : maxLength;
+        parts.push(sentence.slice(0, end));
+        sentence = sentence.slice(end).trim();
+    }
+    return sentence ? [...parts, sentence] : parts;
 }
 
 function splitIntoSentences(text: string): string[] {
-    // Split on sentence boundaries while preserving them
+    // Split on sentence boundaries (including the Devanagari danda) while preserving them
     return text
         .replace(/\n\n+/g, ' [PARA] ')
-        .split(/(?<=[.!?])\s+|(?<=\[PARA\])\s*/)
+        .split(/(?<=[.!?।॥])\s+|(?<=\[PARA\])\s*/)
         .map(s => s.replace('[PARA]', '').trim())
         .filter(s => s.length > 0);
 }

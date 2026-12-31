@@ -1,8 +1,12 @@
+import { requireProject } from '@/lib/auth/guard';
+import { EMBEDDING_MODEL, embedDocuments, embedQuery, formatEmbedding, openai } from '@/lib/openai';
 import { createAdminSupabaseClient } from '@/lib/supabase/server';
-import { embedText, embedBatch, formatEmbedding } from '@/lib/openai';
+import type { ConceptRelationship, MemoryChunk } from '@/types';
 import { chunkText, cleanText } from './chunker';
-import { openai } from '@/lib/openai';
-import type { MemoryChunk } from '@/types';
+import { SIMILARITY } from './thresholds';
+
+// These functions use the service role, which bypasses RLS. Everything that writes
+// therefore checks project ownership itself instead of trusting its caller.
 
 export interface StoreMemoryOptions {
     userId: string;
@@ -12,115 +16,108 @@ export interface StoreMemoryOptions {
     sourceLabel: string;
     importanceScore?: number;
     metadata?: Record<string, unknown>;
+    /** Storing the same key twice is a no-op, which makes retries safe. */
+    dedupeKey?: string;
 }
 
-// Store a large text by chunking it and embedding each chunk
+/** Chunks, embeds and stores text. Returns the number of chunks now stored for it. */
 export async function storeMemory(opts: StoreMemoryOptions): Promise<number> {
+    await requireProject(opts.userId, opts.projectId);
     const supabase = createAdminSupabaseClient();
-    const cleaned = cleanText(opts.content);
-    const chunks = chunkText(cleaned);
 
+    if (opts.dedupeKey) {
+        const { count, error } = await supabase
+            .from('memory_chunks')
+            .select('id', { count: 'exact', head: true })
+            .eq('project_id', opts.projectId)
+            .eq('user_id', opts.userId)
+            .eq('metadata->>dedupe_key', opts.dedupeKey);
+        if (error) throw new Error(`Memory lookup failed: ${error.message}`);
+        if (count) return count;
+    }
+
+    const chunks = chunkText(cleanText(opts.content));
     if (chunks.length === 0) return 0;
 
-    // Embed all chunks in batch
-    const embeddings = await embedBatch(chunks);
+    const embeddings = await embedDocuments(chunks);
 
-    // Build rows for bulk insert
-    const rows = chunks.map((chunk, i) => ({
+    // One insert statement, so either every chunk is stored or none is.
+    const { error } = await supabase.from('memory_chunks').insert(chunks.map((content, i) => ({
         user_id: opts.userId,
         project_id: opts.projectId,
-        content: chunk,
+        content,
         embedding: formatEmbedding(embeddings[i]),
         source_type: opts.sourceType,
         source_label: opts.sourceLabel,
         importance_score: opts.importanceScore ?? 0.5,
-        metadata: opts.metadata ?? {},
-    }));
-
-    const { error } = await supabase.from('memory_chunks').insert(rows);
+        metadata: {
+            ...opts.metadata,
+            embedding_model: EMBEDDING_MODEL,
+            ...(opts.dedupeKey ? { dedupe_key: opts.dedupeKey } : {}),
+        },
+    })));
     if (error) throw new Error(`Memory store failed: ${error.message}`);
 
     return chunks.length;
 }
 
-// Store a single short memory chunk (e.g., a quick note)
-export async function storeSingleMemory(opts: StoreMemoryOptions): Promise<string> {
-    const supabase = createAdminSupabaseClient();
-    const embedding = await embedText(opts.content);
-
-    const { data, error } = await supabase
-        .from('memory_chunks')
-        .insert({
-            user_id: opts.userId,
-            project_id: opts.projectId,
-            content: opts.content,
-            embedding: formatEmbedding(embedding),
-            source_type: opts.sourceType,
-            source_label: opts.sourceLabel,
-            importance_score: opts.importanceScore ?? 0.5,
-            metadata: opts.metadata ?? {},
-        })
-        .select('id')
-        .single();
-
-    if (error) throw new Error(`Memory store failed: ${error.message}`);
-    return data.id;
-}
-
-// Retrieve semantically similar memories
+/** Finds the user's memories closest in meaning to `query`. Throws if search is unavailable. */
 export async function retrieveMemories(
     query: string,
     projectId: string,
     userId: string,
-    threshold: number = 0.68,
-    limit: number = 8
+    { threshold = SIMILARITY.relevant as number, limit = 8, trackAccess = true } = {}
+): Promise<MemoryChunk[]> {
+    return searchByEmbedding(await embedQuery(query), projectId, userId, { threshold, limit, trackAccess });
+}
+
+/** Same as retrieveMemories, for searching several projects with one embedded query. */
+export async function searchByEmbedding(
+    embedding: number[],
+    projectId: string,
+    userId: string,
+    { threshold = SIMILARITY.relevant as number, limit = 8, trackAccess = true } = {}
 ): Promise<MemoryChunk[]> {
     const supabase = createAdminSupabaseClient();
-    const queryEmbedding = await embedText(query);
-
     const { data, error } = await supabase.rpc('search_memories', {
-        query_embedding: formatEmbedding(queryEmbedding),
+        query_embedding: formatEmbedding(embedding),
         match_project_id: projectId,
         match_user_id: userId,
         match_threshold: threshold,
         match_count: limit,
+        match_embedding_model: EMBEDDING_MODEL,
     });
+    if (error) throw new Error(`Memory search failed: ${error.message}`);
 
-    if (error) {
-        console.error('Memory retrieval error:', error);
-        return [];
+    const memories = (data ?? []) as MemoryChunk[];
+    if (trackAccess && memories.length > 0) {
+        // Usage statistics only: a failure here must not cost the user their results.
+        const { error: trackError } = await supabase.rpc('increment_access_count', { memory_ids: memories.map(m => m.id) });
+        if (trackError) console.warn('[memory] access count not updated:', trackError.message);
     }
-
-    // Increment access count for retrieved memories
-    if (data && data.length > 0) {
-        const ids = data.map((m: MemoryChunk) => m.id);
-        // Update last_accessed for retrieved memories
-        try {
-            await supabase.rpc('increment_access_count', { memory_ids: ids });
-        } catch {
-            // Fallback: just update last_accessed if RPC doesn't exist
-            await supabase.from('memory_chunks')
-                .update({ last_accessed: new Date().toISOString() })
-                .in('id', ids);
-        }
-    }
-
-    return data as MemoryChunk[];
+    return memories;
 }
 
-// Extract and update concepts from new memory content
-export async function extractAndStoreConcepts(
-    content: string,
-    projectId: string,
-    userId: string
-): Promise<void> {
-    try {
-        const response = await openai.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
-            messages: [
-                {
-                    role: 'system',
-                    content: `Extract key concepts and their relationships from the research text.
+const RELATIONSHIP_TYPES: ReadonlySet<string> = new Set<ConceptRelationship['relationship_type']>(
+    ['supports', 'contradicts', 'extends', 'questions', 'related', 'references']);
+
+const normalizeLabel = (label: unknown) => typeof label === 'string' ? label.toLowerCase().trim().slice(0, 100) : '';
+
+/**
+ * Extracts concepts and relationships from text into the project's knowledge graph.
+ * A concept's weight is the number of times it has come up: 1 when first seen, plus one
+ * for each later extraction that mentions it.
+ *
+ * Returns how many concepts are new to the project. Throws if extraction or storage fails.
+ */
+export async function extractAndStoreConcepts(content: string, projectId: string, userId: string): Promise<number> {
+    await requireProject(userId, projectId);
+
+    const response = await openai.chat.completions.create({
+        messages: [
+            {
+                role: 'system',
+                content: `Extract key concepts and their relationships from the research text.
 Return ONLY a JSON object in this exact format:
 {
   "concepts": ["concept1", "concept2", ...],
@@ -128,109 +125,69 @@ Return ONLY a JSON object in this exact format:
     {"from": "concept1", "to": "concept2", "type": "supports|contradicts|extends|questions|related|references", "strength": 0.8}
   ]
 }
-Keep concepts concise (2-4 words). Extract 3-8 concepts. Extract 2-6 relationships.`
-                },
-                { role: 'user', content: content.slice(0, 3000) }
-            ],
-            response_format: { type: 'json_object' },
-            temperature: 0.2,
-            max_tokens: 500,
-        });
+Keep concepts concise (2-4 words). Extract 3-8 concepts. Extract 2-6 relationships.`,
+            },
+            { role: 'user', content: content.slice(0, 3000) },
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.2,
+        max_tokens: 1000,
+    });
 
-        const raw = response.choices[0].message.content || '{}';
-        let parsed: { concepts?: string[]; relationships?: Array<{ from: string; to: string; type?: string; strength?: number }> };
-        try {
-            parsed = JSON.parse(raw);
-        } catch (e) {
-            console.error('Failed to parse concept extraction JSON:', e, 'raw response:', raw);
-            return; // abort extraction on parse failure
-        }
-        const { concepts = [], relationships = [] } = parsed;
+    const parsed = JSON.parse(response.choices[0].message.content || '{}') as {
+        concepts?: unknown;
+        relationships?: unknown;
+    };
+    const labels = [...new Set((Array.isArray(parsed.concepts) ? parsed.concepts : []).map(normalizeLabel).filter(Boolean))].slice(0, 12);
+    if (labels.length === 0) return 0;
 
-        if (concepts.length === 0) {
-            console.info('No concepts extracted from content.');
-            return;
-        }
-
-        const supabase = createAdminSupabaseClient();
-
-        // Upsert concepts with lowercased labels
-        const conceptRows = concepts.map((label: string) => ({
-            project_id: projectId,
-            user_id: userId,
-            label: label.toLowerCase().trim(),
-            cluster: 'general',
-            weight: 1,
-            color: '#6366f1',
-        }));
-        const { data: upsertedConcepts, error: upsertError } = await supabase
-            .from('concepts')
-            .upsert(conceptRows, { onConflict: 'project_id,label', ignoreDuplicates: false })
-            .select('id, label, weight');
-        if (upsertError) {
-            console.error('Concept upsert error:', upsertError);
-            return;
-        }
-
-        const conceptIds = upsertedConcepts?.map((c: { id: string }) => c.id) || [];
-        if (conceptIds.length > 0) {
-            try {
-                await supabase.rpc('increment_concept_weights', { concept_ids: conceptIds });
-            } catch {
-                // The RPC is optional; the graph remains usable without weight increments.
-            }
-        }
-
-        const conceptMap: Record<string, string> = {};
-        for (const c of upsertedConcepts || []) {
-            conceptMap[c.label.toLowerCase()] = c.id;
-        }
-
-        const relationshipRows = relationships
-            .filter((r) => conceptMap[r.from?.toLowerCase()] && conceptMap[r.to?.toLowerCase()])
-            .map((r) => ({
-                project_id: projectId,
-                from_concept_id: conceptMap[r.from.toLowerCase()],
-                to_concept_id: conceptMap[r.to.toLowerCase()],
-                relationship_type: r.type || 'related',
-                strength: r.strength ?? 0.5,
-            }));
-        if (relationshipRows.length > 0) {
-            const { error: relError } = await supabase
-                .from('concept_relationships')
-                .upsert(relationshipRows, { onConflict: 'project_id,from_concept_id,to_concept_id', ignoreDuplicates: true });
-            if (relError) console.error('Relationship upsert error:', relError);
-        }
-    } catch (err) {
-        console.error('Concept extraction error:', err);
-        // Non-fatal — don't throw
-    }
-}
-
-// Calculate project knowledge depth score (0-100)
-export async function calculateDepthScore(projectId: string): Promise<number> {
     const supabase = createAdminSupabaseClient();
 
-    const [memCount, sessionCount, conceptCount, resolvedCount] = await Promise.all([
-        supabase.from('memory_chunks').select('id', { count: 'exact', head: true }).eq('project_id', projectId),
-        supabase.from('sessions').select('id', { count: 'exact', head: true }).eq('project_id', projectId),
-        supabase.from('concepts').select('id', { count: 'exact', head: true }).eq('project_id', projectId),
-        supabase.from('sessions').select('resolved_questions').eq('project_id', projectId),
-    ]);
+    // Insert only what is new. Overwriting existing rows would reset their weight.
+    const { data: created, error: insertError } = await supabase
+        .from('concepts')
+        .upsert(
+            labels.map(label => ({ project_id: projectId, user_id: userId, label, cluster: 'general', weight: 1, color: '#6366f1' })),
+            { onConflict: 'project_id,label', ignoreDuplicates: true }
+        )
+        .select('id');
+    if (insertError) throw new Error(`Concept store failed: ${insertError.message}`);
 
-    const memories = memCount.count ?? 0;
-    const sessions = sessionCount.count ?? 0;
-    const concepts = conceptCount.count ?? 0;
-    const resolved = resolvedCount.data?.reduce(
-        (acc: number, s: { resolved_questions: string[] }) => acc + (s.resolved_questions?.length ?? 0), 0
-    ) ?? 0;
+    const { data: concepts, error: readError } = await supabase
+        .from('concepts')
+        .select('id, label')
+        .eq('project_id', projectId)
+        .eq('user_id', userId)
+        .in('label', labels);
+    if (readError) throw new Error(`Concept lookup failed: ${readError.message}`);
 
-    // Scoring formula (normalized to 100)
-    const score =
-        Math.min(memories / 100, 1) * 35 +
-        Math.min(sessions / 20, 1) * 25 +
-        Math.min(concepts / 40, 1) * 25 +
-        Math.min(resolved / 10, 1) * 15;
+    const createdIds = new Set((created ?? []).map(c => c.id));
+    const repeatedIds = (concepts ?? []).map(c => c.id).filter(id => !createdIds.has(id));
+    if (repeatedIds.length > 0) {
+        const { error } = await supabase.rpc('increment_concept_weights', { concept_ids: repeatedIds });
+        if (error) throw new Error(`Concept weight update failed: ${error.message}`);
+    }
 
-    return Math.round(score);
+    const idByLabel = new Map((concepts ?? []).map(c => [c.label, c.id]));
+    const relationships = (Array.isArray(parsed.relationships) ? parsed.relationships : []).flatMap(r => {
+        const from = idByLabel.get(normalizeLabel(r?.from));
+        const to = idByLabel.get(normalizeLabel(r?.to));
+        if (!from || !to || from === to) return [];
+        const strength = Number(r.strength);
+        return [{
+            project_id: projectId,
+            from_concept_id: from,
+            to_concept_id: to,
+            relationship_type: RELATIONSHIP_TYPES.has(r.type) ? r.type : 'related',
+            strength: Number.isFinite(strength) ? Math.min(Math.max(strength, 0), 1) : 0.5,
+        }];
+    });
+    if (relationships.length > 0) {
+        const { error } = await supabase
+            .from('concept_relationships')
+            .upsert(relationships, { onConflict: 'project_id,from_concept_id,to_concept_id', ignoreDuplicates: true });
+        if (error) throw new Error(`Relationship store failed: ${error.message}`);
+    }
+
+    return createdIds.size;
 }

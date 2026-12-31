@@ -1,5 +1,7 @@
 import { openai } from '@/lib/openai';
 import { retrieveMemories } from '@/lib/memory/store';
+import { SIMILARITY } from '@/lib/memory/thresholds';
+import { searchDuckDuckGo } from '@/lib/search/duckduckgo';
 import type {
     RecallOutput,
     ExplorerOutput,
@@ -14,7 +16,6 @@ interface OrchestratorInput {
     query: string;
     projectId: string;
     userId: string;
-    sessionHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
     sessionSummary?: string;
     openQuestions?: string[];
     critiqueMode?: boolean;
@@ -36,7 +37,7 @@ async function runRecallAgent(
     projectId: string,
     userId: string
 ): Promise<RecallOutput> {
-    const memories = await retrieveMemories(query, projectId, userId, 0.68, 8);
+    const memories = await retrieveMemories(query, projectId, userId);
     const confidence =
         memories.length > 0
             ? memories.reduce((sum, m) => sum + (m.similarity ?? 0), 0) / memories.length
@@ -53,80 +54,26 @@ async function runRecallAgent(
 // EXPLORER AGENT — real web search (DuckDuckGo, no key needed)
 // Falls back to Tavily if TAVILY_API_KEY is set
 // ============================================================
-async function searchDuckDuckGo(query: string): Promise<ExplorerOutput> {
+async function exploreWithDuckDuckGo(query: string): Promise<ExplorerOutput> {
+    const sources = await searchDuckDuckGo(query, 4);
+    if (sources.length === 0) return { triggered: false, sources: [], summary: '' };
+
+    const summaryText = sources.map(s => `${s.title}: ${s.snippet}`).join('\n');
+    let summary = summaryText.slice(0, 400);
     try {
-        // Use DuckDuckGo HTML endpoint — no API key required
-        const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=us-en`;
-        const res = await fetch(ddgUrl, {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml',
-                'Accept-Language': 'en-US,en;q=0.9',
-            },
-            signal: AbortSignal.timeout(8000),
+        const summaryRes = await openai.chat.completions.create({
+            messages: [{
+                role: 'user',
+                content: `Based on these web search results for "${query}", write a 2-sentence synthesis:\n${summaryText.slice(0, 800)}`,
+            }],
+            max_tokens: 400,
+            temperature: 0.5,
         });
-
-        if (!res.ok) return { triggered: false, sources: [], summary: '' };
-
-        const html = await res.text();
-
-        // Parse result links and snippets from DuckDuckGo HTML
-        const sources: ExplorerOutput['sources'] = [];
-
-        // Extract all result URLs + titles using named patterns
-        const linkRegex = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi;
-        const snippetRegex = /<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([^<]+)<\/a>/gi;
-
-        const links: Array<{ url: string; title: string }> = [];
-        let linkMatch;
-        while ((linkMatch = linkRegex.exec(html)) !== null) {
-            const rawUrl = linkMatch[1];
-            const title = linkMatch[2].trim();
-            // DuckDuckGo redirects — use as-is or decode
-            const url = rawUrl.startsWith('/') ? `https://duckduckgo.com${rawUrl}` : rawUrl;
-            if (url && title && !url.includes('duckduckgo.com/y.js')) {
-                links.push({ url, title });
-            }
-        }
-
-        const snippets: string[] = [];
-        let snippetMatch;
-        while ((snippetMatch = snippetRegex.exec(html)) !== null) {
-            snippets.push(snippetMatch[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim());
-        }
-
-        // Pair links with snippets
-        for (let i = 0; i < Math.min(links.length, 4); i++) {
-            sources.push({
-                title: links[i].title,
-                url: links[i].url,
-                snippet: snippets[i] || '',
-            });
-        }
-
-        // Generate a brief summary from snippets using Groq
-        const summaryText = sources.map(s => `${s.title}: ${s.snippet}`).join('\n');
-        let summary = summaryText.slice(0, 400);
-
-        if (sources.length > 0 && summaryText.length > 0) {
-            try {
-                const summaryRes = await openai.chat.completions.create({
-                    model: 'llama-3.3-70b-versatile',
-                    messages: [{
-                        role: 'user',
-                        content: `Based on these web search results for "${query}", write a 2-sentence synthesis:\n${summaryText.slice(0, 800)}`,
-                    }],
-                    max_tokens: 120,
-                    temperature: 0.5,
-                });
-                summary = summaryRes.choices[0]?.message?.content || summary;
-            } catch { /* keep raw summary */ }
-        }
-
-        return { triggered: sources.length > 0, sources, summary };
-    } catch {
-        return { triggered: false, sources: [], summary: '' };
+        summary = summaryRes.choices[0]?.message?.content || summary;
+    } catch (error) {
+        console.warn('[explorer] summary failed, using raw snippets:', error);
     }
+    return { triggered: true, sources, summary };
 }
 
 async function runExplorerAgent(
@@ -134,7 +81,7 @@ async function runExplorerAgent(
     confidence: number
 ): Promise<ExplorerOutput> {
     // Only trigger if memory confidence is insufficient
-    if (confidence > 0.78) {
+    if (confidence > SIMILARITY.strong) {
         return { triggered: false, sources: [], summary: '' };
     }
 
@@ -167,11 +114,14 @@ async function runExplorerAgent(
                     summary: data.answer || '',
                 };
             }
-        } catch { /* fall through to DDG */ }
+            console.warn(`[explorer] Tavily answered with status ${res.status}, using DuckDuckGo`);
+        } catch (error) {
+            console.warn('[explorer] Tavily failed, using DuckDuckGo:', error);
+        }
     }
 
     // Fall back to DuckDuckGo (no API key required)
-    return searchDuckDuckGo(query);
+    return exploreWithDuckDuckGo(query);
 }
 
 // ============================================================
@@ -187,7 +137,6 @@ async function runCritiqueAgent(
         .join('\n\n');
 
     const response = await openai.chat.completions.create({
-        model: 'llama-3.3-70b-versatile',
         messages: [
             {
                 role: 'system',
@@ -232,7 +181,6 @@ async function runConnectorAgent(
         .join('\n');
 
     const response = await openai.chat.completions.create({
-        model: 'llama-3.3-70b-versatile',
         messages: [
             {
                 role: 'system',
@@ -264,7 +212,7 @@ async function runConflictDetector(
     query: string,
     memories: MemoryChunk[]
 ): Promise<ConflictOutput> {
-    const relevant = memories.filter(m => (m.similarity ?? 0) > 0.72);
+    const relevant = memories.filter(m => (m.similarity ?? 0) > SIMILARITY.sameTopic);
     if (relevant.length < 3) return { detected: false, conflicts: [] };
 
     const memoryList = relevant.slice(0, 6).map((m, i) =>
@@ -273,7 +221,6 @@ async function runConflictDetector(
 
     try {
         const res = await openai.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
             messages: [
                 {
                     role: 'system',
@@ -305,7 +252,6 @@ export async function orchestrate(input: OrchestratorInput): Promise<Orchestrato
         query,
         projectId,
         userId,
-        sessionHistory,
         sessionSummary,
         openQuestions,
         critiqueMode = false,
@@ -319,22 +265,25 @@ export async function orchestrate(input: OrchestratorInput): Promise<Orchestrato
     // Recall enriches the response, but it must not prevent a general-knowledge answer.
     emit('embedding', '🧠 Embedding query into semantic space...');
     let recallResult: RecallOutput;
+    let recallFailed = false;
     try {
         recallResult = await runRecallAgent(query, projectId, userId);
     } catch (error) {
         console.error('Recall agent error:', error);
         recallResult = { memories: [], confidence: 0, used_count: 0 };
-        emit('recall', '🔍 Memory unavailable — continuing with fresh context');
+        recallFailed = true;
     }
 
-    if (recallResult.memories.length > 0) {
+    if (recallFailed) {
+        emit('recall', '⚠️ Memory search is unavailable — answering without it');
+    } else if (recallResult.memories.length > 0) {
         emit('recall', `🔍 Retrieved ${recallResult.memories.length} memories`, `Avg confidence: ${Math.round(recallResult.confidence * 100)}%`);
     } else {
-        emit('recall', '🔍 No memories yet — building fresh context');
+        emit('recall', '🔍 No relevant memories — building fresh context');
     }
 
     // Run Explorer, Critique, Connector, and Conflict Detector in parallel
-    emit('parallel', '⚡ Running 5 agents in parallel...');
+    emit('parallel', '⚡ Running agents in parallel...');
 
     const [explorerResult, critiqueResult, connectorResult, conflictResult] = await Promise.all([
         runExplorerAgent(query, recallResult.confidence).catch(error => {
@@ -342,7 +291,8 @@ export async function orchestrate(input: OrchestratorInput): Promise<Orchestrato
             return { triggered: false, sources: [], summary: '' };
         }).then(r => {
             if (r.triggered) emit('explorer', `🌐 Web search triggered`, `Found ${r.sources.length} sources`);
-            else emit('explorer', `✅ Memory confidence high — skipping web search`);
+            else if (recallResult.confidence > SIMILARITY.strong) emit('explorer', `✅ Memory confidence high — skipping web search`);
+            else emit('explorer', `🌐 Web search found nothing useful`);
             return r;
         }),
         critiqueMode ? runCritiqueAgent(query, recallResult.memories).catch(error => {
@@ -428,8 +378,8 @@ export async function orchestrate(input: OrchestratorInput): Promise<Orchestrato
 }
 
 // Build the final synthesis prompt
-export function buildSystemPrompt(contextBundle: string): string {
-    return `You are CLARIBB, a multi-agent AI research intelligence system. You have access to the user's personal research memory, retrieved based on their query.
+export function buildSystemPrompt(contextBundle: string, researchDomain = ''): string {
+    return `You are CLARIBB, a multi-agent AI research intelligence system. You have access to the user's personal research memory, retrieved based on their query.${researchDomain ? `\n\nThe user's research field is: ${researchDomain.slice(0, 200)}. Pitch terminology and examples accordingly.` : ''}
 
 CORE RULES:
 - Ground your responses in the retrieved memory first when relevant
