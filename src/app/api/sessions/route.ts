@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ApiError, errorResponse, readJson } from '@/lib/api/errors';
 import { requireProject, requireUser } from '@/lib/auth/guard';
+import { deleteSession } from '@/lib/deletion';
 import { storeMemory } from '@/lib/memory/store';
 import { openai } from '@/lib/openai';
 import { limitAi } from '@/lib/security/rate-limit';
@@ -186,5 +187,20 @@ export async function PATCH(req: NextRequest) {
         });
     } catch (error) {
         return errorResponse(error, 'sessions PATCH', 'Failed to end the session. Your conversation is still saved.');
+    }
+}
+
+// DELETE: remove a session, its messages and the memories made from them
+export async function DELETE(req: NextRequest) {
+    try {
+        // The demo account is shared: one visitor must not remove what others are using
+        const user = await requireUser(req, { allowDemo: false });
+        const { searchParams } = new URL(req.url);
+        const project = await requireProject(user.id, searchParams.get('projectId'));
+        const session = await requireSession({ userId: user.id, projectId: project.id, sessionId: searchParams.get('sessionId') });
+        await deleteSession({ userId: user.id, projectId: project.id, sessionId: session.id });
+        return NextResponse.json({ success: true });
+    } catch (error) {
+        return errorResponse(error, 'sessions DELETE', 'Failed to delete the session. Please try again.');
     }
 }

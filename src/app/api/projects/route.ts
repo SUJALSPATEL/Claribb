@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ApiError, errorResponse, isUuid, readJson, requireText } from '@/lib/api/errors';
-import { requireUser } from '@/lib/auth/guard';
+import { ApiError, errorResponse, readJson, requireText } from '@/lib/api/errors';
+import { requireProject, requireUser } from '@/lib/auth/guard';
+import { deleteProject } from '@/lib/deletion';
 import { getProjectMetrics } from '@/lib/memory/metrics';
 import { createAdminSupabaseClient } from '@/lib/supabase/server';
 
@@ -62,10 +63,9 @@ export async function DELETE(req: NextRequest) {
         const user = await requireUser(req, { allowDemo: false });
         const id = new URL(req.url).searchParams.get('id');
         if (!id) throw new ApiError(400, 'id required');
-        if (!isUuid(id)) throw new ApiError(404, 'Project not found');
 
-        const { error } = await createAdminSupabaseClient().from('projects').delete().eq('id', id).eq('user_id', user.id);
-        if (error) throw new Error(error.message);
+        await requireProject(user.id, id);
+        await deleteProject(id, user.id);
         return NextResponse.json({ success: true });
     } catch (error) {
         return errorResponse(error, 'projects DELETE', 'Failed to delete project');

@@ -12,11 +12,13 @@ import {
 import type { Project, ResearchDigest } from '@/types';
 import ProjectCard from '@/components/dashboard/ProjectCard';
 import CreateProjectModal from '@/components/dashboard/CreateProjectModal';
+import DeleteProjectDialog from '@/components/dashboard/DeleteProjectDialog';
 
 function DashboardContent() {
     const [projects, setProjects] = useState<Project[]>([]);
     const [loading, setLoading] = useState(true);
     const [showCreateModal, setShowCreateModal] = useState(false);
+    const [deleting, setDeleting] = useState<Project | null>(null);
     const [digest, setDigest] = useState<ResearchDigest | null>(null);
     const [digestLoading, setDigestLoading] = useState(false);
     const [digestError, setDigestError] = useState('');
@@ -472,10 +474,23 @@ function DashboardContent() {
                             <ProjectCard
                                 project={project}
                                 onClick={() => router.push(`/dashboard/workspace/${project.id}`)}
+                                onDelete={() => setDeleting(project)}
                             />
                         </motion.div>
                     ))}
                 </div>
+            )}
+
+            {deleting && (
+                <DeleteProjectDialog
+                    project={deleting}
+                    onClose={() => setDeleting(null)}
+                    onDeleted={id => {
+                        setProjects(prev => prev.filter(p => p.id !== id));
+                        setDigest(prev => prev?.project_id === id ? null : prev);
+                        setDeleting(null);
+                    }}
+                />
             )}
 
             {/* Create Project Modal */}

@@ -13,7 +13,7 @@ import {
     Zap, Network, CheckCircle2, FlaskConical,
     TrendingUp, Flame, Search, FileText, Download, Copy, Check,
     Mic, MicOff, Lightbulb, Volume2, Telescope,
-    Sword, Shuffle, GitCommit
+    Sword, Shuffle, GitCommit, Trash2
 } from 'lucide-react';
 import type { ChatMessage, ChatPersistence, AgentOutputs, Session, AgentStatus, MemoryChunk, DeepResearchProgress } from '@/types';
 import MemoryFormingToast, { type MemoryFormingEvent } from '@/components/workspace/MemoryFormingToast';
@@ -23,6 +23,7 @@ import SteelManPanel from '@/components/workspace/SteelManPanel';
 import SerendipityPanel from '@/components/workspace/SerendipityPanel';
 import BeliefEvolutionPanel from '@/components/workspace/BeliefEvolutionPanel';
 import TrajectoryPanel from '@/components/workspace/TrajectoryPanel';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import type { ProjectMetrics } from '@/lib/memory/metrics';
 import { createAutosave, type SaveState } from '@/lib/sessions/autosave';
 import type { SessionMessage } from '@/lib/sessions/persistence';
@@ -599,6 +600,7 @@ export default function WorkspacePage() {
     const [sessions, setSessions] = useState<Session[]>([]);
     const [projectName, setProjectName] = useState('Research Workspace');
     const [endingSession, setEndingSession] = useState(false);
+    const [deletingSession, setDeletingSession] = useState<Session | null>(null);
     // Session history viewer
     const [viewingSession, setViewingSession] = useState<Session | null>(null);
     const [viewingMessages, setViewingMessages] = useState<Array<{ id: string; role: string; content: string; created_at: string }>>([]);
@@ -679,6 +681,13 @@ export default function WorkspacePage() {
         return data.session;
     }, [projectId]);
 
+    const loadSessions = useCallback(async () => {
+        const res = await fetch(`/api/sessions?projectId=${projectId}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        setSessions(data.sessions);
+    }, [projectId]);
+
     useEffect(() => {
         const init = async () => {
             const [projectsRes] = await Promise.all([fetch('/api/projects'), openSession()]);
@@ -686,15 +695,13 @@ export default function WorkspacePage() {
             const project = data.projects?.find((p: { id: string; name: string }) => p.id === projectId);
             if (project) setProjectName(project.name);
 
-            const pastRes = await fetch(`/api/sessions?projectId=${projectId}`);
-            const pastData = await pastRes.json();
-            setSessions(pastData.sessions || []);
+            await loadSessions();
         };
         init().catch(err => {
             console.error('[workspace] init', err);
             setNotice('This workspace could not be loaded completely. Reload the page to try again.');
         });
-    }, [projectId, openSession]);
+    }, [projectId, openSession, loadSessions]);
 
     // The chat request stores both sides of the conversation. This covers an answer it
     // reported as unsaved, retrying in the background.
@@ -998,6 +1005,35 @@ export default function WorkspacePage() {
         } finally { setEndingSession(false); }
     };
 
+    const deleteSession = async (target: Session) => {
+        const res = await fetch(`/api/sessions?projectId=${projectId}&sessionId=${target.id}`, { method: 'DELETE' });
+        // Already gone, for example deleted in another tab
+        if (!res.ok && res.status !== 404) {
+            const data = await res.json().catch(() => null);
+            throw new Error(data?.error || 'The session could not be deleted. Please try again.');
+        }
+
+        setDeletingSession(null);
+        setViewingSession(null);
+        setSessions(prev => prev.filter(s => s.id !== target.id));
+        const wasCurrent = target.id === session?.id;
+        if (wasCurrent) {
+            autosaveRef.current?.discard();
+            setSession(null);
+            setMessages([]);
+            setSessionHistory([]);
+            setThinkingSteps([]);
+            setSageNotices([]);
+        }
+        try {
+            if (wasCurrent) await openSession();
+            await Promise.all([loadSessions(), refreshMetrics()]);
+        } catch (err) {
+            console.error('[workspace] after deleting a session', err);
+            setNotice('The session was deleted, but the workspace could not be refreshed. Reload the page.');
+        }
+    };
+
     const autoResize = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
         handleInputChange(e);
     };
@@ -1157,24 +1193,39 @@ export default function WorkspacePage() {
 
                     <div className="flex-1 overflow-y-auto space-y-0.5">
                         {session && (
-                            <div className="px-3 py-2 rounded-xl" style={{
+                            <div className="flex items-center rounded-xl" style={{
                                 background: 'linear-gradient(135deg, rgba(232,62,140,0.08), rgba(167,139,212,0.05))',
                                 border: '1px solid rgba(232,62,140,0.2)',
                             }}>
-                                <div className="text-[11px] font-medium" style={{ color: '#E83E8C' }}>Current Session</div>
-                                <div className="text-[10px] mt-0.5" style={{ color: 'rgba(255,255,255,0.25)' }}>{messages.filter(m => m.role === 'user').length} messages</div>
+                                <div className="flex-1 min-w-0 pl-3 py-2">
+                                    <div className="text-[11px] font-medium" style={{ color: '#E83E8C' }}>Current Session</div>
+                                    <div className="text-[10px] mt-0.5" style={{ color: 'rgba(255,255,255,0.25)' }}>{messages.filter(m => m.role === 'user').length} messages</div>
+                                </div>
+                                {messages.length > 0 && (
+                                    <button onClick={() => setDeletingSession(session)} disabled={streaming || endingSession}
+                                        aria-label="Delete the current session" title="Delete session"
+                                        className="shrink-0 p-2 rounded-lg transition-colors text-zinc-500 hover:text-red-400 disabled:opacity-30">
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                )}
                             </div>
                         )}
-                        {sessions.filter(s => s.id !== session?.id).slice(0, 15).map(s => (
-                            <div key={s.id}
-                                className="px-3 py-2 rounded-xl cursor-pointer transition-all hover:bg-white/[0.04]"
-                                onClick={() => loadSessionHistory(s)}
-                                title="Click to view session history">
-                                <div className="text-[11px] font-medium truncate" style={{ color: 'rgba(255,255,255,0.45)' }}>{s.title || 'Session'}</div>
-                                <div className="text-[10px] mt-0.5" style={{ color: 'rgba(255,255,255,0.2)' }}>
-                                    {new Date(s.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                                    {(s as Session & { message_count?: number }).message_count ? ` · ${(s as Session & { message_count?: number }).message_count} msgs` : ''}
-                                </div>
+                        {sessions.filter(s => s.id !== session?.id).map(s => (
+                            <div key={s.id} className="flex items-center rounded-xl transition-all hover:bg-white/[0.04]">
+                                <button className="flex-1 min-w-0 pl-3 py-2 text-left"
+                                    onClick={() => loadSessionHistory(s)}
+                                    title="Click to view session history">
+                                    <div className="text-[11px] font-medium truncate" style={{ color: 'rgba(255,255,255,0.45)' }}>{s.title || 'Session'}</div>
+                                    <div className="text-[10px] mt-0.5" style={{ color: 'rgba(255,255,255,0.2)' }}>
+                                        {new Date(s.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                                        {(s as Session & { message_count?: number }).message_count ? ` · ${(s as Session & { message_count?: number }).message_count} msgs` : ''}
+                                    </div>
+                                </button>
+                                <button onClick={() => setDeletingSession(s)}
+                                    aria-label={`Delete session ${s.title || ''}`} title="Delete session"
+                                    className="shrink-0 p-2 rounded-lg transition-colors text-zinc-600 hover:text-red-400">
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                             </div>
                         ))}
                     </div>
@@ -1937,9 +1988,15 @@ export default function WorkspacePage() {
                                             {new Date(viewingSession.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                                         </p>
                                     </div>
-                                    <button onClick={() => setViewingSession(null)} style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.3)', cursor: 'pointer', padding: 4 }}>
-                                        <X size={16} />
-                                    </button>
+                                    <div style={{ display: 'flex', gap: 6 }}>
+                                        <button onClick={() => setDeletingSession(viewingSession)} aria-label="Delete this session" title="Delete session"
+                                            className="p-1 text-zinc-500 hover:text-red-400">
+                                            <Trash2 size={16} />
+                                        </button>
+                                        <button onClick={() => setViewingSession(null)} aria-label="Close" style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.3)', cursor: 'pointer', padding: 4 }}>
+                                            <X size={16} />
+                                        </button>
+                                    </div>
                                 </div>
                                 {/* Summary */}
                                 {viewingSession.summary && (
@@ -1991,6 +2048,16 @@ export default function WorkspacePage() {
                         </motion.div>
                     )}
                 </AnimatePresence>
+
+                {deletingSession && (
+                    <ConfirmDialog
+                        title={deletingSession.id === session?.id ? 'Delete the current session?' : `Delete “${deletingSession.title || 'this session'}”?`}
+                        confirmLabel="Delete session"
+                        onConfirm={() => deleteSession(deletingSession)}
+                        onClose={() => setDeletingSession(null)}>
+                        This permanently deletes the conversation, its summary and the memories made from it. Concepts stay in the knowledge graph. It can’t be undone.
+                    </ConfirmDialog>
+                )}
 
                 {/* 🔥 Memory Forming Toast — fires after every response */}
                 <MemoryFormingToast event={toastEvent} />

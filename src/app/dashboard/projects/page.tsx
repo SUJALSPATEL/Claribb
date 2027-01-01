@@ -8,11 +8,13 @@ import { AnimatePresence } from 'framer-motion';
 import type { Project } from '@/types';
 import ProjectCard from '@/components/dashboard/ProjectCard';
 import CreateProjectModal from '@/components/dashboard/CreateProjectModal';
+import DeleteProjectDialog from '@/components/dashboard/DeleteProjectDialog';
 
 export default function ProjectsPage() {
     const [projects, setProjects] = useState<Project[]>([]);
     const [loading, setLoading] = useState(true);
     const [showCreate, setShowCreate] = useState(false);
+    const [deleting, setDeleting] = useState<Project | null>(null);
     const router = useRouter();
 
     useEffect(() => {
@@ -55,10 +57,21 @@ export default function ProjectsPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                     {projects.map((project, i) => (
                         <motion.div key={project.id} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.07 }}>
-                            <ProjectCard project={project} onClick={() => router.push(`/dashboard/workspace/${project.id}`)} />
+                            <ProjectCard project={project} onClick={() => router.push(`/dashboard/workspace/${project.id}`)} onDelete={() => setDeleting(project)} />
                         </motion.div>
                     ))}
                 </div>
+            )}
+
+            {deleting && (
+                <DeleteProjectDialog
+                    project={deleting}
+                    onClose={() => setDeleting(null)}
+                    onDeleted={id => {
+                        setProjects(prev => prev.filter(p => p.id !== id));
+                        setDeleting(null);
+                    }}
+                />
             )}
 
             <AnimatePresence>

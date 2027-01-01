@@ -1,12 +1,13 @@
 'use client';
 
 import { motion } from 'framer-motion';
-import { ArrowUpRight, Brain, MessageSquare, Layers } from 'lucide-react';
+import { ArrowUpRight, Brain, MessageSquare, Layers, Trash2 } from 'lucide-react';
 import type { Project } from '@/types';
 
 interface Props {
     project: Project;
     onClick: () => void;
+    onDelete: () => void;
 }
 
 const PROJECT_ICONS: Record<string, string> = {
@@ -22,7 +23,7 @@ function accentHue(name: string) {
     return hues[Math.abs(h) % hues.length];
 }
 
-export default function ProjectCard({ project, onClick }: Props) {
+export default function ProjectCard({ project, onClick, onDelete }: Props) {
     const hue = accentHue(project.name);
     const accent = `hsl(${hue}, 70%, 60%)`;
     const accentBg = `hsla(${hue}, 70%, 60%, 0.07)`;
@@ -88,6 +89,14 @@ export default function ProjectCard({ project, onClick }: Props) {
                         </p>
                     </div>
                 </div>
+                <button
+                    onClick={e => { e.stopPropagation(); onDelete(); }}
+                    aria-label={`Delete ${project.name}`}
+                    title="Delete project"
+                    className="shrink-0 p-2 -mt-1 -mr-2 rounded-lg transition-colors text-zinc-500 hover:text-red-400 hover:bg-red-500/10"
+                >
+                    <Trash2 size={15} />
+                </button>
             </div>
 
             {/* Divider */}

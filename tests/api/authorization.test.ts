@@ -52,6 +52,8 @@ const PROJECT_ROUTES: Record<string, Call> = {
     'GET session': get(sessions.GET, `&sessionId=${SESSION}`),
     'POST sessions': post(sessions.POST),
     'PUT sessions': { ...post(sessions.PUT, { sessionId: SESSION, messages: [{ id: randomUUID(), role: 'user', content: 'x' }] }), method: 'PUT' },
+    'DELETE sessions': { ...get(sessions.DELETE, `&sessionId=${SESSION}`), method: 'DELETE' },
+    'DELETE projects': { handler: projects.DELETE, path: projectId => `/api/projects?id=${projectId}`, method: 'DELETE' },
     'PATCH sessions': { ...post(sessions.PATCH, { sessionId: SESSION }), method: 'PATCH' },
 };
 
@@ -127,6 +129,9 @@ describe('within an own project', () => {
         }));
         expect(chatRes.status).toBe(404);
         expect(await backend.sql('SELECT id FROM messages')).toHaveLength(0);
+        const deletion = await sessions.DELETE(request(alice, `/api/sessions?projectId=${ALICE_PROJECT}&sessionId=${SESSION}`, { method: 'DELETE' }));
+        expect(deletion.status).toBe(404);
+        expect(await backend.sql('SELECT id FROM sessions')).toHaveLength(1);
     });
 
     it("does not reveal another user's concept", async () => {

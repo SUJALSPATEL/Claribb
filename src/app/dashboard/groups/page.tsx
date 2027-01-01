@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { FolderOpen, Plus, X, ChevronDown, ChevronRight, GripVertical, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import type { Project } from '@/types';
+import DeleteProjectDialog from '@/components/dashboard/DeleteProjectDialog';
 import ProjectCard from '@/components/dashboard/ProjectCard';
 
 interface Group {
@@ -35,6 +36,7 @@ export default function GroupsPage() {
     const [groups, setGroups] = useState<Group[]>([]);
     const [mapping, setMapping] = useState<Record<string, string>>({});
     const [projects, setProjects] = useState<Project[]>([]);
+    const [deleting, setDeleting] = useState<Project | null>(null);
     const [loading, setLoading] = useState(true);
     const [showCreate, setShowCreate] = useState(false);
     const [newName, setNewName] = useState('');
@@ -97,6 +99,18 @@ export default function GroupsPage() {
 
     return (
         <div style={{ minHeight: '100vh', background: '#0a0a0a', padding: '2.5rem 2.5rem 4rem' }}>
+            {deleting && (
+                <DeleteProjectDialog
+                    project={deleting}
+                    onClose={() => setDeleting(null)}
+                    onDeleted={id => {
+                        setProjects(prev => prev.filter(p => p.id !== id));
+                        assignToGroup(id, null);
+                        setDeleting(null);
+                    }}
+                />
+            )}
+
             {/* Header */}
             <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }}
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
@@ -226,7 +240,7 @@ export default function GroupsPage() {
                                     <div style={{ padding: '0 1.2rem 1.2rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '0.75rem' }}>
                                         {gProjects.map(p => (
                                             <div key={p.id} style={{ position: 'relative' }}>
-                                                <ProjectCard project={p} onClick={() => router.push(`/dashboard/workspace/${p.id}`)} />
+                                                <ProjectCard project={p} onClick={() => router.push(`/dashboard/workspace/${p.id}`)} onDelete={() => setDeleting(p)} />
                                                 <button onClick={() => assignToGroup(p.id, null)}
                                                     title="Remove from group"
                                                     style={{
@@ -277,7 +291,7 @@ export default function GroupsPage() {
                                         <div style={{ position: 'absolute', top: 10, right: 10, zIndex: 2, color: '#333', cursor: 'grab' }}>
                                             <GripVertical size={14} />
                                         </div>
-                                        <ProjectCard project={p} onClick={() => router.push(`/dashboard/workspace/${p.id}`)} />
+                                        <ProjectCard project={p} onClick={() => router.push(`/dashboard/workspace/${p.id}`)} onDelete={() => setDeleting(p)} />
                                     </div>
                                 ))}
                             </div>

@@ -55,6 +55,13 @@ export function createAutosave(
             schedule(delayMs);
         },
         flush,
+        /** Forgets everything queued, because the session it belongs to was deleted. */
+        discard() {
+            queue.clear();
+            if (timer) clearTimeout(timer);
+            timer = null;
+            onState('saved');
+        },
         dispose() {
             if (timer) clearTimeout(timer);
         },

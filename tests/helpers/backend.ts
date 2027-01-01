@@ -110,7 +110,7 @@ export interface Backend {
     setReply(reply: (request: ChatRequest) => string): void;
     setEmbeddings(respond: ((texts: string[]) => Response) | null): void;
     /** Answers requests to any other website. Without it they fail. */
-    setWeb(respond: ((url: URL) => Response) | null): void;
+    setWeb(respond: ((url: URL, request: Request) => Response) | null): void;
     reset(): Promise<void>;
 }
 
@@ -131,7 +131,7 @@ export async function startBackend(): Promise<Backend> {
     const users = new Map<string, TestUser>();
     const requests: string[] = [];
     let failing: RegExp | null = null;
-    let web: ((url: URL) => Response) | null = null;
+    let web: ((url: URL, request: Request) => Response) | null = null;
     let embeddings: ((texts: string[]) => Response) | null = null;
 
     const json = (body: unknown, status = 200, headers = {}) =>
@@ -203,7 +203,7 @@ export async function startBackend(): Promise<Backend> {
                 const limit = params.get('limit');
                 return {
                     // PostgREST returns at most 1000 rows on Supabase
-                    rows: method === 'HEAD' ? [] : await query(`SELECT ${returning} FROM ${table} t ${filter} ${order ? `ORDER BY ${order}` : ''} LIMIT ${Math.min(Number(limit ?? 1000), 1000)}`),
+                    rows: method === 'HEAD' ? [] : await query(`SELECT ${returning} FROM ${table} t ${filter} ${order ? `ORDER BY ${order}` : ''} LIMIT ${Math.min(Number(limit ?? 1000), 1000)} OFFSET ${Number(params.get('offset') ?? 0)}`),
                     count: total,
                 };
             });
@@ -213,7 +213,7 @@ export async function startBackend(): Promise<Backend> {
                 if (rows.length !== 1) return json({ code: 'PGRST116', message: 'not one row', details: `The result contains ${rows.length} rows` }, 406);
                 return json(rows[0]);
             }
-            return json(rows);
+            return json(rows, 200, { 'content-range': `*/${count}` });
         } catch (error) {
             const { code, message } = error as { code?: string; message: string };
             return json({ code, message }, code === 'PGRST202' ? 404 : code === '23505' ? 409 : 400);
@@ -242,7 +242,7 @@ export async function startBackend(): Promise<Backend> {
             const { texts } = JSON.parse(body) as { texts: string[] };
             return embeddings ? embeddings(texts) : json({ embeddings: texts.map(fakeEmbedding) });
         }
-        if (web) return web(url);
+        if (web) return web(url, request);
         throw new Error(`Unexpected request to ${url.host}${url.pathname}`);
     });
 
