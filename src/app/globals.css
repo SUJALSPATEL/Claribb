@@ -402,14 +402,6 @@ pre {
   background: var(--bg-primary) !important;
 }
 
-.react-flow__edge-path {
-  stroke: rgba(161, 161, 170, 0.3) !important;
-}
-
-.react-flow__edge.selected .react-flow__edge-path {
-  stroke: var(--accent) !important;
-}
-
 .react-flow__controls {
   background: var(--bg-card) !important;
   border: 1px solid var(--border) !important;

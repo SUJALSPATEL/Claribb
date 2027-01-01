@@ -200,26 +200,3 @@ export interface ChatMessage {
   timestamp: Date;
   isStreaming?: boolean;
 }
-
-export interface KnowledgeGraphNode {
-  id: string;
-  type?: string;
-  position: { x: number; y: number };
-  data: {
-    label: string;
-    weight: number;
-    cluster?: string;
-    color: string;
-  };
-}
-
-export interface KnowledgeGraphEdge {
-  id: string;
-  source: string;
-  target: string;
-  animated?: boolean;
-  data?: {
-    relationship?: string;
-    strength?: number;
-  };
-}

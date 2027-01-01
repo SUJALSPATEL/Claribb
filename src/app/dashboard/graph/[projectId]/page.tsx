@@ -1,29 +1,22 @@
 'use client';
 
-import { useState, useEffect, useCallback, use, useRef } from 'react';
+import { useState, useEffect, useCallback, use, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     ArrowLeft, Network, RefreshCw, Brain, Loader2,
     X, Layers, Database, Link2, BookOpen, ChevronRight,
-    Hash, TrendingUp, Clock, Play, Pause, SkipBack
+    TrendingUp, Clock, Play, Pause, SkipBack
 } from 'lucide-react';
 import KnowledgeGraph from '@/components/graph/KnowledgeGraph';
-import type { KnowledgeGraphNode, KnowledgeGraphEdge } from '@/types';
+import { buildGraph, type Graph } from '@/lib/graph/model';
+import { RELATIONSHIPS } from '@/lib/graph/relationships';
 
 interface Props {
     params: Promise<{ projectId: string }>;
 }
 
 interface ConceptDetail {
-    concept: {
-        id: string;
-        label: string;
-        weight: number;
-        cluster: string;
-        color: string;
-        created_at: string;
-    };
     memories: Array<{
         id: string;
         content: string;
@@ -33,16 +26,11 @@ interface ConceptDetail {
         created_at: string;
         similarity?: number;
     }>;
-    relatedConcepts: Array<{ id: string; label: string; weight: number; cluster?: string }>;
-    relationships: Array<{
-        id: string;
-        relationship_type: string;
-        strength: number;
-        direction: 'from' | 'to';
-        target_id?: string;
-        source_id?: string;
-    }>;
+    semanticSearchAvailable: boolean;
 }
+
+const EMPTY_GRAPH: Graph = { nodes: [], edges: [], groups: [] };
+const formatDate = (date: string) => new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
 const SOURCE_COLORS: Record<string, string> = {
     url: '#06b6d4',
@@ -60,95 +48,46 @@ const SOURCE_LABELS: Record<string, string> = {
     session: 'Session',
 };
 
-const REL_COLORS: Record<string, string> = {
-    supports: '#10b981',
-    contradicts: '#ef4444',
-    extends: '#6366f1',
-    questions: '#f59e0b',
-    related: '#06b6d4',
-    references: '#a855f7',
-};
-
 export default function GraphPage({ params }: Props) {
     const { projectId } = use(params);
     const router = useRouter();
-    const [nodes, setNodes] = useState<KnowledgeGraphNode[]>([]);
-    const [edges, setEdges] = useState<KnowledgeGraphEdge[]>([]);
-    const [allNodes, setAllNodes] = useState<(KnowledgeGraphNode & { created_at: string })[]>([]);
-    const [allEdges, setAllEdges] = useState<(KnowledgeGraphEdge & { created_at: string })[]>([]);
+    const [graph, setGraph] = useState<Graph>(EMPTY_GRAPH);
+    const [totalConcepts, setTotalConcepts] = useState(0);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
     const [projectName, setProjectName] = useState('');
 
-    // Time Machine state
+    // Time Machine: how many concepts are shown, oldest first
     const [timeMachineMode, setTimeMachineMode] = useState(false);
-    const [timelineMax, setTimelineMax] = useState(100);
-    const [timelinePos, setTimelinePos] = useState(100);
-    const [timelineLabel, setTimelineLabel] = useState('');
+    const [timelinePos, setTimelinePos] = useState(0);
     const [isPlaying, setIsPlaying] = useState(false);
-    const playRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const timelineMax = graph.nodes.length;
+    const visibleCount = timeMachineMode ? timelinePos : timelineMax;
+    const timelineLabel = timelinePos > 0 ? formatDate(graph.nodes[Math.min(timelinePos, timelineMax) - 1].createdAt) : 'Beginning of research';
 
     // Node detail panel state
-    const [selectedNode, setSelectedNode] = useState<KnowledgeGraphNode | null>(null);
+    const [selectedId, setSelectedId] = useState<string | null>(null);
     const [nodeDetail, setNodeDetail] = useState<ConceptDetail | null>(null);
     const [detailLoading, setDetailLoading] = useState(false);
     const [detailError, setDetailError] = useState('');
+    const detailRequest = useRef<AbortController | null>(null);
 
     const fetchGraph = useCallback(async () => {
         setLoading(true);
+        setLoadError('');
         try {
-            const [graphRes, projRes] = await Promise.all([
-                fetch(`/api/graph?projectId=${projectId}`),
-                fetch('/api/projects'),
-            ]);
-            const graphData = await graphRes.json();
-            const projData = await projRes.json();
-            const project = projData.projects?.find((p: { id: string; name: string }) => p.id === projectId);
-
-            setProjectName(project?.name || 'Research Project');
-
-            const rfNodes: (KnowledgeGraphNode & { created_at: string })[] = (graphData.nodes || []).map((n: {
-                id: string; label: string; weight?: number; cluster?: string; color?: string; created_at?: string;
-            }) => ({
-                id: n.id,
-                type: 'concept',
-                position: { x: Math.random() * 600 + 50, y: Math.random() * 400 + 50 },
-                created_at: n.created_at || new Date().toISOString(),
-                data: {
-                    label: n.label,
-                    weight: n.weight || 1,
-                    cluster: n.cluster,
-                    color: n.color || '#6366f1',
-                },
-            }));
-
-            const rfEdges: (KnowledgeGraphEdge & { created_at: string })[] = (graphData.edges || []).map((e: {
-                id: string; source_id: string; target_id: string; relationship_type?: string; strength?: number; created_at?: string;
-            }) => ({
-                id: e.id,
-                source: e.source_id,
-                target: e.target_id,
-                created_at: e.created_at || new Date().toISOString(),
-                data: {
-                    relationship: e.relationship_type || 'related',
-                    strength: e.strength || 0.5,
-                },
-                animated: false,
-            }));
-
-            rfNodes.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
-            rfEdges.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
-
-            setAllNodes(rfNodes);
-            setAllEdges(rfEdges);
-            setNodes(rfNodes);
-            setEdges(rfEdges);
-            setTimelineMax(rfNodes.length);
-            setTimelinePos(rfNodes.length);
-            if (rfNodes.length > 0) {
-                setTimelineLabel(new Date(rfNodes[rfNodes.length - 1].created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }));
-            }
+            const res = await fetch(`/api/graph?projectId=${projectId}`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            const built = buildGraph(data.nodes, data.edges);
+            setProjectName(data.projectName);
+            setTotalConcepts(data.totalConcepts);
+            setGraph(built);
+            setTimelinePos(built.nodes.length);
+            setSelectedId(id => built.nodes.some(n => n.id === id) ? id : null);
         } catch (err) {
             console.error('Graph fetch error:', err);
+            setLoadError(err instanceof Error && err.message ? err.message : 'The knowledge graph could not be loaded.');
         } finally {
             setLoading(false);
         }
@@ -156,65 +95,64 @@ export default function GraphPage({ params }: Props) {
 
     useEffect(() => { fetchGraph(); }, [fetchGraph]);
 
-    // Time Machine logic
-    const handleTimelineChange = useCallback((pos: number) => {
-        setTimelinePos(pos);
-        const visibleNodes = allNodes.slice(0, pos);
-        const visibleIds = new Set(visibleNodes.map(n => n.id));
-        const visibleEdges = allEdges.filter(e => visibleIds.has(e.source as string) && visibleIds.has(e.target as string));
-        setNodes(visibleNodes);
-        setEdges(visibleEdges);
-        if (visibleNodes.length > 0) {
-            setTimelineLabel(new Date(visibleNodes[visibleNodes.length - 1].created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }));
-        } else setTimelineLabel('Beginning of research');
-    }, [allNodes, allEdges]);
-
-    const startPlayback = useCallback(() => {
-        if (isPlaying) { if (playRef.current) clearInterval(playRef.current); setIsPlaying(false); return; }
-        let cur = timelinePos < timelineMax ? timelinePos : 0;
-        setIsPlaying(true);
-        playRef.current = setInterval(() => {
-            cur += 1;
-            handleTimelineChange(cur);
-            if (cur >= timelineMax) { if (playRef.current) clearInterval(playRef.current); setIsPlaying(false); }
-        }, 150);
-    }, [isPlaying, timelinePos, timelineMax, handleTimelineChange]);
-
-    useEffect(() => () => { if (playRef.current) clearInterval(playRef.current); }, []);
-
-    // Exit time machine mode: restore all
     useEffect(() => {
-        if (!timeMachineMode) { setNodes(allNodes); setEdges(allEdges); setTimelinePos(allNodes.length); }
-    }, [timeMachineMode, allNodes, allEdges]);
+        if (!isPlaying) return;
+        if (timelinePos >= timelineMax) { setIsPlaying(false); return; }
+        const timer = setTimeout(() => setTimelinePos(pos => pos + 1), 250);
+        return () => clearTimeout(timer);
+    }, [isPlaying, timelinePos, timelineMax]);
 
-    const handleNodeClick = useCallback(async (node: KnowledgeGraphNode) => {
-        setSelectedNode(node);
+    const togglePlayback = () => {
+        if (!isPlaying && timelinePos >= timelineMax) setTimelinePos(0);
+        setIsPlaying(playing => !playing);
+    };
+    const toggleTimeMachine = () => {
+        setIsPlaying(false);
+        setTimelinePos(timelineMax);
+        setTimeMachineMode(on => !on);
+    };
+
+    const selectConcept = useCallback(async (id: string | null) => {
+        // Only the latest selection may fill the panel
+        detailRequest.current?.abort();
+        setSelectedId(id);
         setNodeDetail(null);
         setDetailError('');
-        setDetailLoading(true);
+        setDetailLoading(id !== null);
+        if (!id) return;
 
+        const request = new AbortController();
+        detailRequest.current = request;
         try {
-            const res = await fetch(`/api/graph/node?conceptId=${node.id}&projectId=${projectId}`);
-            if (!res.ok) throw new Error('Failed to load concept details');
+            const res = await fetch(`/api/graph/node?conceptId=${id}&projectId=${projectId}`, { signal: request.signal });
             const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
             setNodeDetail(data);
         } catch (err) {
-            setDetailError(err instanceof Error ? err.message : 'Failed to load concept details');
-        } finally {
-            setDetailLoading(false);
+            if (request.signal.aborted) return;
+            setDetailError(err instanceof Error && err.message ? err.message : 'Failed to load concept details');
         }
+        setDetailLoading(false);
     }, [projectId]);
+    const closePanel = () => selectConcept(null);
 
-    const closePanel = () => {
-        setSelectedNode(null);
-        setNodeDetail(null);
-        setDetailError('');
-    };
+    const selectedNode = graph.nodes.find(n => n.id === selectedId) ?? null;
+    const selectedGroup = graph.groups.find(g => g.id === selectedNode?.group);
+    const connections = useMemo(() => {
+        const byId = new Map(graph.nodes.map(n => [n.id, n]));
+        return graph.edges
+            .filter(e => e.source === selectedId || e.target === selectedId)
+            .sort((a, b) => b.strength - a.strength)
+            .map(e => {
+                const outgoing = e.source === selectedId;
+                return { id: e.id, type: e.type, verb: RELATIONSHIPS[e.type][outgoing ? 'from' : 'to'], other: byId.get(outgoing ? e.target : e.source)! };
+            });
+    }, [graph, selectedId]);
 
     return (
         <div className="flex flex-col h-screen" style={{ background: 'var(--bg-primary)' }}>
             {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4 shrink-0 z-10"
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-4 shrink-0 z-10"
                 style={{ borderBottom: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
                 <div className="flex items-center gap-4">
                     <button onClick={() => router.back()}
@@ -232,18 +170,18 @@ export default function GraphPage({ params }: Props) {
                                 Knowledge Graph
                             </h1>
                             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                                {projectName} · {nodes.length} concepts · {edges.length} relationships
+                                {projectName || 'Research project'} · {totalConcepts > graph.nodes.length ? `${graph.nodes.length} most mentioned of ${totalConcepts}` : totalConcepts} concepts · {graph.edges.length} relationships
                                 {selectedNode && (
-                                    <span style={{ color: '#06b6d4' }}> · Viewing: {selectedNode.data.label}</span>
+                                    <span style={{ color: '#06b6d4' }}> · Viewing: {selectedNode.label}</span>
                                 )}
                             </p>
                         </div>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-3">
-                    {allNodes.length > 0 && (
-                        <button onClick={() => setTimeMachineMode(m => !m)}
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                    {graph.nodes.length > 0 && (
+                        <button onClick={toggleTimeMachine} aria-pressed={timeMachineMode}
                             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all hover:scale-105"
                             style={timeMachineMode
                                 ? { background: 'rgba(168,85,247,0.15)', border: '1px solid rgba(168,85,247,0.35)', color: '#a855f7' }
@@ -280,7 +218,7 @@ export default function GraphPage({ params }: Props) {
             <div className="flex flex-col flex-1 overflow-hidden">
                 {/* Time Machine Bar */}
                 <AnimatePresence>
-                    {timeMachineMode && allNodes.length > 0 && (
+                    {timeMachineMode && graph.nodes.length > 0 && (
                         <motion.div
                             initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}
                             className="shrink-0 px-6 py-3 border-b overflow-hidden"
@@ -288,18 +226,19 @@ export default function GraphPage({ params }: Props) {
                         >
                             <div className="flex items-center gap-4">
                                 <div className="flex items-center gap-2 shrink-0">
-                                    <button onClick={() => handleTimelineChange(0)} title="Reset to beginning"
+                                    <button onClick={() => { setIsPlaying(false); setTimelinePos(0); }} title="Reset to beginning"
                                         className="w-7 h-7 rounded-lg flex items-center justify-center transition-all hover:scale-110"
                                         style={{ background: 'rgba(168,85,247,0.1)', border: '1px solid rgba(168,85,247,0.2)', color: '#a855f7' }}
                                     ><SkipBack className="w-3 h-3" /></button>
-                                    <button onClick={startPlayback} title={isPlaying ? 'Pause' : 'Play'}
+                                    <button onClick={togglePlayback} title={isPlaying ? 'Pause' : 'Play'}
                                         className="w-7 h-7 rounded-lg flex items-center justify-center transition-all hover:scale-110"
                                         style={{ background: isPlaying ? 'rgba(239,68,68,0.15)' : 'rgba(168,85,247,0.15)', border: `1px solid ${isPlaying ? 'rgba(239,68,68,0.3)' : 'rgba(168,85,247,0.3)'}`, color: isPlaying ? '#ef4444' : '#a855f7' }}
                                     >{isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}</button>
                                 </div>
                                 <div className="flex-1">
                                     <input type="range" min={0} max={timelineMax} value={timelinePos}
-                                        onChange={e => handleTimelineChange(Number(e.target.value))}
+                                        aria-label="Point in time"
+                                        onChange={e => { setIsPlaying(false); setTimelinePos(Number(e.target.value)); }}
                                         className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
                                         style={{ accentColor: '#a855f7', background: `linear-gradient(90deg, #a855f7 ${(timelinePos / Math.max(timelineMax, 1)) * 100}%, rgba(168,85,247,0.15) 0%)` }}
                                     />
@@ -316,13 +255,22 @@ export default function GraphPage({ params }: Props) {
                 {/* Graph + Side Panel */}
                 <div className="flex flex-1 overflow-hidden relative">
                     {/* Graph Canvas */}
-                    <div className={`flex-1 relative transition-all duration-300 ${selectedNode ? 'mr-[400px]' : ''}`}>
+                    <div className={`flex-1 relative transition-all duration-300 ${selectedNode ? 'md:mr-[400px]' : ''}`}>
                         {loading ? (
                             <div className="flex flex-col items-center justify-center h-full gap-4">
                                 <Loader2 className="w-8 h-8 animate-spin" style={{ color: 'var(--accent)' }} />
                                 <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Loading knowledge graph...</p>
                             </div>
-                        ) : nodes.length === 0 ? (
+                        ) : loadError ? (
+                            <div role="alert" className="flex flex-col items-center justify-center h-full gap-5 text-center px-8">
+                                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>{loadError}</p>
+                                <div className="flex gap-2">
+                                    <button onClick={fetchGraph} className="px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: 'var(--accent)' }}>Try again</button>
+                                    <button onClick={() => router.push('/dashboard/projects')} className="px-4 py-2 rounded-lg text-sm"
+                                        style={{ border: '1px solid var(--border-strong)', color: 'var(--text-secondary)' }}>All projects</button>
+                                </div>
+                            </div>
+                        ) : graph.nodes.length === 0 ? (
                             <div className="flex flex-col items-center justify-center h-full gap-6 text-center px-8">
                                 <motion.div
                                     initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }}
@@ -348,29 +296,7 @@ export default function GraphPage({ params }: Props) {
                                 </button>
                             </div>
                         ) : (
-                            <>
-                                {/* Click hint */}
-                                {!selectedNode && (
-                                    <motion.div
-                                        initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }}
-                                        exit={{ opacity: 0 }}
-                                        className="absolute top-4 left-1/2 -translate-x-1/2 z-10 px-4 py-2 rounded-full text-xs font-medium pointer-events-none"
-                                        style={{
-                                            background: 'rgba(15,22,35,0.9)',
-                                            border: '1px solid rgba(99,102,241,0.3)',
-                                            color: 'var(--text-secondary)',
-                                            backdropFilter: 'blur(12px)',
-                                        }}>
-                                        💡 Click any concept node to explore related memories & connections
-                                    </motion.div>
-                                )}
-                                <KnowledgeGraph
-                                    nodes={nodes}
-                                    edges={edges}
-                                    onNodeClick={handleNodeClick}
-                                    selectedNodeId={selectedNode?.id}
-                                />
-                            </>
+                            <KnowledgeGraph graph={graph} visibleCount={visibleCount} selectedId={selectedId} onSelect={selectConcept} />
                         )}
                     </div>
 
@@ -399,21 +325,21 @@ export default function GraphPage({ params }: Props) {
                                         <div className="flex items-center gap-3">
                                             <div className="w-10 h-10 rounded-xl flex items-center justify-center text-base font-bold"
                                                 style={{
-                                                    background: `${selectedNode.data.color}20`,
-                                                    border: `2px solid ${selectedNode.data.color}40`,
-                                                    color: selectedNode.data.color,
-                                                    boxShadow: `0 0 16px ${selectedNode.data.color}25`,
+                                                    background: `${selectedNode.color}20`,
+                                                    border: `2px solid ${selectedNode.color}40`,
+                                                    color: selectedNode.color,
+                                                    boxShadow: `0 0 16px ${selectedNode.color}25`,
                                                 }}>
-                                                {selectedNode.data.label.charAt(0).toUpperCase()}
+                                                {selectedNode.label.charAt(0).toUpperCase()}
                                             </div>
                                             <div>
                                                 <h2 className="text-sm font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
-                                                    {selectedNode.data.label}
+                                                    {selectedNode.label}
                                                 </h2>
-                                                {selectedNode.data.cluster && (
+                                                {selectedGroup && (
                                                     <span className="text-xs px-2 py-0.5 rounded-full mt-1 inline-block"
-                                                        style={{ background: `${selectedNode.data.color}15`, color: selectedNode.data.color }}>
-                                                        {selectedNode.data.cluster}
+                                                        style={{ background: `${selectedNode.color}15`, color: selectedNode.color }}>
+                                                        Topic: {selectedGroup.name}
                                                     </span>
                                                 )}
                                             </div>
@@ -426,82 +352,47 @@ export default function GraphPage({ params }: Props) {
                                     </div>
                                 </div>
 
-                                {detailLoading ? (
-                                    <div className="flex flex-col items-center justify-center py-20 gap-4">
-                                        <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--accent)' }} />
-                                        <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                                            Searching memory for this concept...
-                                        </p>
-                                    </div>
-                                ) : detailError ? (
-                                    <div className="p-5">
-                                        <div className="p-4 rounded-xl text-sm" style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: '#ef4444' }}>
-                                            {detailError}
-                                        </div>
-                                    </div>
-                                ) : nodeDetail ? (
                                     <div className="p-5 space-y-6">
                                         {/* Concept stats */}
                                         <div className="grid grid-cols-2 gap-3">
-                                            <div className="p-3 rounded-xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
-                                                <div className="flex items-center gap-2 mb-1">
-                                                    <TrendingUp className="w-3.5 h-3.5" style={{ color: '#10b981' }} />
-                                                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>Frequency</span>
+                                            {[
+                                                { icon: TrendingUp, label: 'Mentions', value: selectedNode.weight },
+                                                { icon: Link2, label: 'Connections', value: connections.length },
+                                            ].map(({ icon: Icon, label, value }) => (
+                                                <div key={label} className="p-3 rounded-xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
+                                                    <div className="flex items-center gap-2 mb-1" style={{ color: 'var(--text-muted)' }}>
+                                                        <Icon className="w-3.5 h-3.5" />
+                                                        <span className="text-xs">{label}</span>
+                                                    </div>
+                                                    <div className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{value}</div>
                                                 </div>
-                                                <div className="text-xl font-bold" style={{ color: '#10b981' }}>
-                                                    {nodeDetail.concept.weight}x
-                                                </div>
-                                            </div>
-                                            <div className="p-3 rounded-xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
-                                                <div className="flex items-center gap-2 mb-1">
-                                                    <Link2 className="w-3.5 h-3.5" style={{ color: '#06b6d4' }} />
-                                                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>Connections</span>
-                                                </div>
-                                                <div className="text-xl font-bold" style={{ color: '#06b6d4' }}>
-                                                    {nodeDetail.relationships.length}
-                                                </div>
-                                            </div>
+                                            ))}
                                         </div>
 
-                                        {/* Related concepts */}
-                                        {nodeDetail.relatedConcepts.length > 0 && (
+                                        {/* Connected concepts */}
+                                        {connections.length > 0 && (
                                             <div>
                                                 <div className="flex items-center gap-2 mb-3">
                                                     <Layers className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
                                                     <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                                                        Connected Concepts ({nodeDetail.relatedConcepts.length})
+                                                        Connected Concepts ({connections.length})
                                                     </h3>
                                                 </div>
-                                                <div className="flex flex-wrap gap-2">
-                                                    {nodeDetail.relatedConcepts.map(rc => {
-                                                        // Find the relationship type for this connection
-                                                        const rel = nodeDetail.relationships.find(r =>
-                                                            r.target_id === rc.id || r.source_id === rc.id
-                                                        );
-                                                        const relType = rel?.relationship_type || 'related';
-                                                        const relColor = REL_COLORS[relType] || '#6366f1';
-                                                        return (
-                                                            <div key={rc.id}
-                                                                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer transition-all hover:scale-105"
-                                                                style={{
-                                                                    background: `${relColor}12`,
-                                                                    border: `1px solid ${relColor}30`,
-                                                                    color: relColor,
-                                                                }}
-                                                                onClick={() => {
-                                                                    // Find the node in graph and click it
-                                                                    const n = nodes.find(node => node.id === rc.id);
-                                                                    if (n) handleNodeClick(n);
-                                                                }}
-                                                            >
-                                                                <Hash className="w-2.5 h-2.5" />
-                                                                {rc.label}
-                                                                <span className="opacity-50">·</span>
-                                                                <span className="opacity-70">{relType}</span>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
+                                                <ul className="space-y-1">
+                                                    {connections.map(({ id, type, verb, other }) => (
+                                                        <li key={id}>
+                                                            <button onClick={() => selectConcept(other.id)}
+                                                                className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-left transition-colors hover:bg-white/5">
+                                                                <svg width="16" height="6" aria-hidden="true" className="shrink-0">
+                                                                    <line x1="0" y1="3" x2="16" y2="3" stroke={RELATIONSHIPS[type].color} strokeWidth="2" strokeDasharray={RELATIONSHIPS[type].dash} />
+                                                                </svg>
+                                                                <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>{verb}</span>
+                                                                <span className="flex-1 font-medium" style={{ color: 'var(--text-primary)' }}>{other.label}</span>
+                                                                <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                                                            </button>
+                                                        </li>
+                                                    ))}
+                                                </ul>
                                             </div>
                                         )}
 
@@ -510,10 +401,23 @@ export default function GraphPage({ params }: Props) {
                                             <div className="flex items-center gap-2 mb-3">
                                                 <Database className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
                                                 <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                                                    Related Memories ({nodeDetail.memories.length})
+                                                    Related Memories{nodeDetail ? ` (${nodeDetail.memories.length})` : ''}
                                                 </h3>
                                             </div>
-                                            {nodeDetail.memories.length === 0 ? (
+                                            {nodeDetail && !nodeDetail.semanticSearchAvailable && (
+                                                <p className="mb-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                                    Search by meaning is unavailable right now, so only memories containing the same words are listed.
+                                                </p>
+                                            )}
+                                            {detailLoading ? (
+                                                <div className="flex items-center gap-2 py-4 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                                    <Loader2 className="w-4 h-4 animate-spin" /> Searching memory for this concept...
+                                                </div>
+                                            ) : detailError || !nodeDetail ? (
+                                                <div role="alert" className="p-4 rounded-xl text-sm" style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: '#fca5a5' }}>
+                                                    {detailError}
+                                                </div>
+                                            ) : nodeDetail.memories.length === 0 ? (
                                                 <div className="p-4 rounded-xl text-sm text-center" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}>
                                                     No memory chunks found for this concept yet.
                                                 </div>
@@ -574,7 +478,7 @@ export default function GraphPage({ params }: Props) {
 
                                         {/* Open in workspace CTA */}
                                         <button
-                                            onClick={() => router.push(`/dashboard/workspace/${projectId}`)}
+                                            onClick={() => router.push(`/dashboard/workspace/${projectId}?ask=${encodeURIComponent(`What should I explore next about ${selectedNode.label}?`)}`)}
                                             className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-medium transition-all hover:scale-[1.02]"
                                             style={{
                                                 background: 'rgba(99,102,241,0.08)',
@@ -582,11 +486,10 @@ export default function GraphPage({ params }: Props) {
                                                 color: 'var(--accent-light)',
                                             }}>
                                             <BookOpen className="w-4 h-4" />
-                                            Research this concept in workspace
+                                            Ask about this concept
                                             <ChevronRight className="w-3.5 h-3.5" />
                                         </button>
                                     </div>
-                                ) : null}
                             </motion.div>
                         )}
                     </AnimatePresence>

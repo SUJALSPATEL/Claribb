@@ -703,6 +703,14 @@ export default function WorkspacePage() {
         });
     }, [projectId, openSession, loadSessions]);
 
+    // The knowledge graph links here with a question about a concept, ready to edit and send
+    useEffect(() => {
+        const question = new URLSearchParams(window.location.search).get('ask');
+        if (!question) return;
+        setInput(question.slice(0, 500));
+        window.history.replaceState(null, '', window.location.pathname);
+    }, []);
+
     // The chat request stores both sides of the conversation. This covers an answer it
     // reported as unsaved, retrying in the background.
     const sessionId = session?.id;

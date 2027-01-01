@@ -101,6 +101,18 @@ describe('knowledge graph', () => {
         expect((await get(graph.GET)).status).toBe(500);
     });
 
+    it('leaves out links to concepts beyond the limit, and says how many concepts there are', async () => {
+        const [often, rare] = [await addConcept('often'), await addConcept('rare')];
+        await relate(often, rare, 'supports');
+        await backend.sql(`INSERT INTO concepts (project_id, user_id, label, weight) SELECT project_id, user_id, 'c' || n, 5 FROM concepts, generate_series(1, 149) n WHERE label = 'often'`);
+        await backend.sql(`UPDATE concepts SET weight = 9 WHERE label = 'often'`);
+        const body = await (await get(graph.GET)).json();
+        expect(body.totalConcepts).toBe(151);
+        expect(body.nodes).toHaveLength(150);
+        expect(body.nodes[0].label).toBe('often');
+        expect(body.edges).toEqual([]);
+    });
+
     it('answers 404 for a node that does not exist', async () => {
         expect((await get(graphNode.GET, `&conceptId=${randomUUID()}`)).status).toBe(404);
         expect((await get(graphNode.GET, '&conceptId=nonsense')).status).toBe(404);
