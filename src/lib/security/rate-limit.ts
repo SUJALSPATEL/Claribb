@@ -36,6 +36,12 @@ export const limitDemoChat = (req: Request) => enforce([
     { key: 'demo-chat:day:everyone', limit: 500, windowSeconds: DAY },
 ]);
 
+/** Searches share one small daily allowance with the category pages, see lib/news.ts. */
+export const limitNewsSearch = (userId: string) => enforce([
+    { key: `news-search:day:${userId}`, limit: 8, windowSeconds: DAY },
+    { key: 'news-search:day:everyone', limit: 20, windowSeconds: DAY },
+]);
+
 export const limitDemoLogin = (req: Request) => enforce([
     { key: `demo-login:hour:${clientId(req)}`, limit: 5, windowSeconds: HOUR },
     { key: 'demo-login:day:everyone', limit: 200, windowSeconds: DAY },

@@ -1,18 +1,9 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import type { NewsArticle } from '@/types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { RefreshCw, ExternalLink, Globe, Cpu, FlaskConical, Newspaper, Briefcase, Search, Loader2, Clock } from 'lucide-react';
-
-interface Article {
-    title: string;
-    description: string | null;
-    url: string;
-    urlToImage: string | null;
-    source: { name: string };
-    publishedAt: string;
-    author: string | null;
-}
 
 const CATEGORIES = [
     { id: 'technology', label: 'Technology', icon: Cpu },
@@ -22,19 +13,18 @@ const CATEGORIES = [
     { id: 'health', label: 'Health', icon: Globe },
 ];
 
-const CACHE_KEY = 'claribb_discover_cache';
+// News already loaded in this tab, so switching between categories is instant
+const CACHE_PREFIX = 'claribb_news:';
+const CACHE_MS = 30 * 60 * 1000;
 
-interface NewsCache {
-    articles: Article[];
-    category: string;
-    fetchedAt: number;
+function loadCache(key: string): NewsArticle[] | null {
+    try {
+        const entry = JSON.parse(sessionStorage.getItem(CACHE_PREFIX + key) || 'null');
+        return entry && Date.now() - entry.fetchedAt < CACHE_MS ? entry.articles : null;
+    } catch { return null; }
 }
-
-function loadCache(): NewsCache | null {
-    try { return JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null'); } catch { return null; }
-}
-function saveCache(articles: Article[], category: string) {
-    try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ articles, category, fetchedAt: Date.now() })); } catch { /* quota */ }
+function saveCache(key: string, articles: NewsArticle[]) {
+    try { sessionStorage.setItem(CACHE_PREFIX + key, JSON.stringify({ articles, fetchedAt: Date.now() })); } catch { /* quota */ }
 }
 
 function timeAgo(dateStr: string) {
@@ -43,70 +33,67 @@ function timeAgo(dateStr: string) {
     const m = Math.floor(diff / 60000);
     if (h >= 24) return `${Math.floor(h / 24)}d ago`;
     if (h >= 1) return `${h}h ago`;
-    return `${m}m ago`;
+    return `${Math.max(m, 0)}m ago`;
 }
 
 export default function DiscoverPage() {
-    const [articles, setArticles] = useState<Article[]>([]);
-    const [loading, setLoading] = useState(false);
+    const [articles, setArticles] = useState<NewsArticle[]>([]);
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [activeCategory, setActiveCategory] = useState('technology');
     const [searchQ, setSearchQ] = useState('');
-    const [loaded, setLoaded] = useState(false);
-    const refreshBtnRef = useRef<HTMLButtonElement>(null);
+    // The search whose results are shown, or empty while browsing a category
+    const [activeSearch, setActiveSearch] = useState('');
+    const requestRef = useRef<AbortController | null>(null);
 
-    // On mount: restore from sessionStorage cache
-    useEffect(() => {
-        const cache = loadCache();
-        if (cache && cache.articles.length > 0) {
-            setArticles(cache.articles);
-            setActiveCategory(cache.category || 'technology');
-            setLoaded(true);
+    const fetchNews = useCallback(async (params: { category: string } | { q: string }, force = false) => {
+        // Only the latest request may change the page
+        requestRef.current?.abort();
+        const request = new AbortController();
+        requestRef.current = request;
+
+        const key = new URLSearchParams(params).toString();
+        const cached = force ? null : loadCache(key);
+        setError('');
+        setArticles(cached ?? []);
+        setLoading(!cached);
+        if (cached) return;
+
+        try {
+            const res = await fetch(`/api/discover?${key}`, { signal: request.signal });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            setArticles(data.articles);
+            saveCache(key, data.articles);
+        } catch (e) {
+            if (request.signal.aborted) return;
+            setError(e instanceof Error && e.message ? e.message : 'News could not be loaded. Please try again.');
         }
+        setLoading(false);
     }, []);
 
-    const fetchNews = useCallback(async (category = activeCategory, q = '', force = false) => {
-        // If not forced (i.e. Refresh not clicked), and cache exists → skip fetch
-        if (!force) {
-            const cache = loadCache();
-            if (cache && cache.articles.length > 0) {
-                setArticles(cache.articles);
-                setLoaded(true);
-                return;
-            }
-        }
-        setLoading(true);
-        setError('');
-        try {
-            const params = new URLSearchParams({ category, ...(q ? { q } : {}) });
-            const res = await fetch(`/api/discover?${params}`);
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Failed to fetch');
-            const filtered = data.articles.filter((a: Article) => a.title && a.title !== '[Removed]');
-            setArticles(filtered);
-            setLoaded(true);
-            saveCache(filtered, category);
-        } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to load news');
-        } finally {
-            setLoading(false);
-        }
-    }, [activeCategory]);
+    useEffect(() => {
+        fetchNews({ category: 'technology' });
+        return () => requestRef.current?.abort();
+    }, [fetchNews]);
 
-    const handleRefresh = () => {
-        fetchNews(activeCategory, searchQ, true); // force = true → always fetch
-    };
+    const isActive = (id: string) => !activeSearch && activeCategory === id;
+
+    const handleRefresh = () => fetchNews(activeSearch ? { q: activeSearch } : { category: activeCategory }, true);
 
     const handleCategory = (cat: string) => {
         setActiveCategory(cat);
         setSearchQ('');
-        // On category change: always fetch fresh
-        fetchNews(cat, '', true);
+        setActiveSearch('');
+        fetchNews({ category: cat });
     };
 
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault();
-        if (searchQ.trim()) fetchNews(activeCategory, searchQ.trim(), true);
+        const q = searchQ.trim();
+        if (!q) return handleCategory(activeCategory);
+        setActiveSearch(q);
+        fetchNews({ q });
     };
 
     return (
@@ -119,13 +106,12 @@ export default function DiscoverPage() {
                         Discover
                     </h1>
                     <p style={{ color: '#555', fontSize: '0.85rem', marginTop: 6 }}>
-                        Latest news for researchers — cached until you Refresh
+                        News for researchers, updated every few hours
                     </p>
                 </div>
 
                 {/* Refresh button */}
                 <button
-                    ref={refreshBtnRef}
                     onClick={handleRefresh}
                     disabled={loading}
                     id="discover-refresh-btn"
@@ -156,6 +142,8 @@ export default function DiscoverPage() {
                         value={searchQ}
                         onChange={e => setSearchQ(e.target.value)}
                         placeholder="Search topics, keywords..."
+                        aria-label="Search news"
+                        maxLength={100}
                         style={{
                             width: '100%', padding: '0.55rem 0.75rem 0.55rem 2.2rem',
                             borderRadius: 8, background: '#111', border: '1px solid #222',
@@ -178,10 +166,10 @@ export default function DiscoverPage() {
                         style={{
                             display: 'flex', alignItems: 'center', gap: 6,
                             padding: '0.45rem 0.9rem', borderRadius: 99,
-                            background: activeCategory === id ? '#1a1a1a' : 'transparent',
-                            border: activeCategory === id ? '1px solid #333' : '1px solid #1a1a1a',
-                            color: activeCategory === id ? '#e0e0e0' : '#555',
-                            fontSize: '0.78rem', cursor: 'pointer', fontWeight: activeCategory === id ? 600 : 400,
+                            background: isActive(id) ? '#1a1a1a' : 'transparent',
+                            border: isActive(id) ? '1px solid #333' : '1px solid #1a1a1a',
+                            color: isActive(id) ? '#e0e0e0' : '#555',
+                            fontSize: '0.78rem', cursor: 'pointer', fontWeight: isActive(id) ? 600 : 400,
                             transition: 'all 0.15s',
                         }}>
                         <Icon size={12} />
@@ -190,39 +178,20 @@ export default function DiscoverPage() {
                 ))}
             </div>
 
-            {/* Empty / Initial state */}
-            {!loaded && !loading && (
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-                    style={{ textAlign: 'center', paddingTop: '5rem' }}>
-                    <div style={{
-                        width: 64, height: 64, borderRadius: 16,
-                        background: '#111', border: '1px solid #1e1e1e',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        margin: '0 auto 1.5rem',
-                    }}>
-                        <RefreshCw size={24} style={{ color: '#333' }} />
-                    </div>
-                    <p style={{ color: '#444', fontSize: '0.9rem' }}>
-                        Click{' '}
-                        <button
-                            onClick={handleRefresh}
-                            style={{
-                                background: 'none', border: 'none', color: '#E83E8C',
-                                fontWeight: 600, cursor: 'pointer', fontSize: '0.9rem',
-                                textDecoration: 'underline', textDecorationStyle: 'dashed',
-                                textUnderlineOffset: 3, padding: 0,
-                            }}
-                        >
-                            Refresh
-                        </button>
-                        {' '}to load the latest news
-                    </p>
-                </motion.div>
+            {loading && (
+                <p role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, paddingTop: '5rem', color: '#888', fontSize: '0.85rem' }}>
+                    <Loader2 size={16} style={{ animation: 'spin 1s linear infinite' }} /> Loading news...
+                </p>
+            )}
+            {!loading && !error && articles.length === 0 && (
+                <p style={{ textAlign: 'center', paddingTop: '5rem', color: '#888', fontSize: '0.9rem' }}>
+                    {activeSearch ? `No recent news found for “${activeSearch}”. Try fewer or different words.` : 'No news in this category right now.'}
+                </p>
             )}
 
             {/* Error */}
             {error && (
-                <div style={{ padding: '1rem', borderRadius: 10, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: '#ef4444', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
+                <div role="alert" style={{ padding: '1rem', borderRadius: 10, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: '#ef4444', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
                     {error}
                 </div>
             )}
@@ -234,7 +203,7 @@ export default function DiscoverPage() {
                         style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '1rem' }}>
                         {articles.map((article, i) => (
                             <motion.a
-                                key={i}
+                                key={article.url}
                                 href={article.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
@@ -256,11 +225,13 @@ export default function DiscoverPage() {
                                     (e.currentTarget as HTMLElement).style.transform = 'translateY(0)';
                                 }}
                             >
-                                {article.urlToImage && (
+                                {article.image && (
                                     // eslint-disable-next-line @next/next/no-img-element
                                     <img
-                                        src={article.urlToImage}
+                                        src={article.image}
                                         alt=""
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
                                         style={{ width: '100%', height: 160, objectFit: 'cover', display: 'block' }}
                                         onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
                                     />
@@ -268,12 +239,14 @@ export default function DiscoverPage() {
                                 <div style={{ padding: '1rem' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                                         <span style={{ fontSize: '0.65rem', fontWeight: 600, color: '#E83E8C', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                                            {article.source.name}
+                                            {article.source}
                                         </span>
-                                        <span style={{ display: 'flex', alignItems: 'center', gap: 3, fontSize: '0.62rem', color: '#444' }}>
-                                            <Clock size={10} />
-                                            {timeAgo(article.publishedAt)}
-                                        </span>
+                                        {article.publishedAt && (
+                                            <span style={{ display: 'flex', alignItems: 'center', gap: 3, fontSize: '0.62rem', color: '#777' }}>
+                                                <Clock size={10} />
+                                                {timeAgo(article.publishedAt)}
+                                            </span>
+                                        )}
                                     </div>
                                     <h3 style={{
                                         color: '#e0e0e0', fontSize: '0.85rem', fontWeight: 600,

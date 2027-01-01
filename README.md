@@ -157,7 +157,8 @@ Every route requires a signed-in user and checks ownership or membership, except
 | `/api/servers`, `/api/servers/join` | GET/POST/PATCH | Collab servers |
 | `/api/servers/[serverId]/messages` | GET/POST | Message history (paginated) and sending |
 | `/api/servers/[serverId]/chat` | POST | Group AI chat |
-| `/api/chat-demo`, `/api/contact`, `/api/discover` | | Public; the first two are rate limited |
+| `/api/chat-demo`, `/api/contact` | | Public, rate limited |
+| `/api/discover` | GET | News by category or search (World News API); searches are rate limited |
 | `/api/payments/*` | POST | Switched off, see [docs/PAYMENTS.md](docs/PAYMENTS.md) |
 
 ---
